@@ -111,6 +111,9 @@ class FakeService(pb_grpc.SessionServiceServicer):
         # A scripted sdk-tools plugin: subscribers to "serve", calls by method.
         self.sdk_tools = FakeSdkTools()
         self.stored: dict[str, list[pb.StoredMessage]] = {}
+        self.fork_requests: list[pb.ForkSessionRequest] = []
+        self.server_info_status: grpc.StatusCode | None = None
+        self.plugin_status: grpc.StatusCode | None = None
         self._next = 0
 
     def ends(self, session_id: str) -> list[int]:
@@ -130,6 +133,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
             project_root=request.project_root, model=request.model, is_live=True))
 
     async def ForkSession(self, request: pb.ForkSessionRequest, context: Any) -> Any:
+        self.fork_requests.append(request)
         self._next += 1
         return pb.ForkSessionResponse(session=pb.SessionSummary(
             session_id=f"s{self._next}", forked_from_session_id=request.source_session_id))
@@ -163,6 +167,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
             yield pb.PluginCallResponse(payload=json.dumps(message))
 
     async def GetServerInfo(self, request: Any, context: Any) -> Any:
+        if self.server_info_status is not None:
+            await context.abort(self.server_info_status, "scripted failure")
         return pb.ServerInfo(version="test", abi_tag="fake", pid=1)
 
     async def Ping(self, request: Any, context: Any) -> Any:
@@ -175,6 +181,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     async def PluginCall(self, request: pb.PluginCallRequest, context: Any) -> Any:
         self.plugin_calls.append(request)
+        if self.plugin_status is not None:
+            await context.abort(self.plugin_status, "scripted failure")
         if request.plugin_name == "sdk-tools" and self.sdk_tools.enabled:
             return pb.PluginCallResponse(payload=await self.sdk_tools.call(request, context))
         if self.plugin_handler is None:
@@ -191,6 +199,8 @@ class FakeSdkTools:
         self.queues: list[asyncio.Queue] = []  # one push queue per subscription
         self.results: dict[str, dict] = {}     # call_id -> result payload
         self.binds: list[tuple[str, str]] = []  # (token, session_id)
+        self.unbinds: list[tuple[str, str]] = []
+        self.fail_bind: Callable[[str], bool] = lambda session_id: False
         self.result_event: asyncio.Event | None = None
         self.refuse_serve: str | None = None
 
@@ -204,7 +214,12 @@ class FakeSdkTools:
                 self.result_event.set()
             return "{}"
         if request.method == "bind":
+            if self.fail_bind(payload["session_id"]):
+                await context.abort(grpc.StatusCode.INTERNAL, "bind exploded")
             self.binds.append((payload["token"], payload["session_id"]))
+            return "{}"
+        if request.method == "unbind":
+            self.unbinds.append((payload["token"], payload["session_id"]))
             return "{}"
         await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "no such call")
         return ""

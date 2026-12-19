@@ -8,6 +8,7 @@ and config the `minimal` binary does.
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 
 UNIX_SCHEME = "unix://"
@@ -18,12 +19,17 @@ MAX_SOCKET_PATH = 103
 
 
 def _env_dir(var: str) -> Path | None:
+    """An absolute directory from $var. A relative value is ignored with a
+    warning, as the minimal binaries do (a spawned server chdirs to /, so it
+    would resolve somewhere else entirely)."""
     value = os.environ.get(var)
     if not value:
         return None
     path = Path(value)
     if not path.is_absolute():
-        raise ValueError(f"${var} must be an absolute path, got {value!r}")
+        warnings.warn(f"${var}={value!r} is relative; ignored, using the default location",
+                      stacklevel=3)
+        return None
     return path
 
 

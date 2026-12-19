@@ -16,6 +16,8 @@ wrappers submit to it and wait. Callbacks in Options may be plain functions
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 import threading
 from concurrent.futures import Future
 from typing import Any, AsyncIterator, Awaitable, Iterator, Literal, TypeVar
@@ -26,6 +28,7 @@ from .query import query
 from .session import Session, SessionInfo
 
 T = TypeVar("T")
+log = logging.getLogger("minimal_sdk")
 
 
 class _Loop:
@@ -62,7 +65,17 @@ class _Loop:
         finally:
             aclose = getattr(agen, "aclose", None)
             if aclose is not None:
-                self.run(aclose())
+                # Already unwinding (an exception, or the caller broke out --
+                # GeneratorExit)? Then a cleanup failure is logged, never
+                # allowed to replace what is propagating.
+                unwinding = sys.exc_info()[1] is not None
+                try:
+                    self.run(aclose())
+                except Exception:
+                    if not unwinding:
+                        raise
+                    log.warning("minimal_sdk: cleanup after an interrupted iteration failed",
+                                exc_info=True)
 
 
 def _run(coro: Awaitable[T]) -> T:

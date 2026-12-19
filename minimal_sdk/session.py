@@ -86,7 +86,13 @@ async def _invoke(callback: Callable[[Any], Any], arg: Any) -> Any:
 
 
 class _Stream:
-    """One OpenSession call bound to one session id."""
+    """One OpenSession call bound to one session id.
+
+    Every write goes through one writer task: callers queue an event and wait
+    on a future. grpc.aio cancels the whole RPC when the task suspended in a
+    write is cancelled, so no caller's task (an abandoned permission answer,
+    a cancelled query()) may ever be the one inside call.write().
+    """
 
     def __init__(self, session: Session, session_id: str, *, child: bool) -> None:
         self.session = session
@@ -94,31 +100,64 @@ class _Stream:
         self.child = child
         self.assembler = _convert.Assembler(session_id)
         self._call: Any = None
-        self._write_lock = asyncio.Lock()
+        self._outbox: asyncio.Queue[Any] = asyncio.Queue()
         self._half_closed = False
+        self.writer: asyncio.Task[None] | None = None
         self.reader: asyncio.Task[None] | None = None
 
     async def open(self) -> None:
         self._call = self.session._client._stub.OpenSession()
-        await self.write(pb.ClientEvent(attach=pb.Attach()))
+        self.writer = asyncio.create_task(self._write_loop(),
+                                          name=f"minimal-write-{self.session_id}")
+        try:
+            await self.write(pb.ClientEvent(attach=pb.Attach()))
+        except BaseException:
+            self._call.cancel()
+            self.writer.cancel()
+            raise
         self.reader = asyncio.create_task(self._read_loop(), name=f"minimal-read-{self.session_id}")
 
     async def write(self, event: pb.ClientEvent) -> None:
-        if self._half_closed:
-            raise SessionEnded(f"stream for session {self.session_id} is closed")
+        """Send one event; SessionEnded if the stream is closed or finished."""
+        if self._half_closed or self._call is None or self._call.done():
+            raise SessionEnded(f"the stream for session {self.session_id} is closed")
         event.session_id = self.session_id
-        async with self._write_lock:
-            await self._call.write(event)
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        # Retrieved even when the caller stopped waiting, so no "never retrieved" noise.
+        future.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self._outbox.put_nowait((event, future))
+        await asyncio.shield(future)
+
+    async def _write_loop(self) -> None:
+        while True:
+            item = await self._outbox.get()
+            if item is None:
+                try:
+                    await self._call.done_writing()
+                except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError):
+                    pass
+                return
+            event, future = item
+            try:
+                await self._call.write(event)
+            except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError) as error:
+                if not future.done():
+                    future.set_exception(SessionEnded(
+                        f"the stream for session {self.session_id} is closed ({error})"))
+                continue
+            if not future.done():
+                future.set_result(None)
 
     async def half_close(self) -> None:
         if self._half_closed or self._call is None:
             return
-        async with self._write_lock:
-            self._half_closed = True
+        self._half_closed = True
+        self._outbox.put_nowait(None)
+        if self.writer is not None and self.writer is not asyncio.current_task():
             try:
-                await self._call.done_writing()
-            except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError):
-                pass
+                await asyncio.wait_for(asyncio.shield(self.writer), DRAIN_TIMEOUT)
+            except asyncio.TimeoutError:
+                self.writer.cancel()
 
     async def close(self, mode: int | None) -> None:
         """Optionally send EndSession, half-close, then drain the read side to EOF."""
@@ -127,7 +166,7 @@ class _Stream:
         if mode is not None and not self._half_closed:
             try:
                 await self.write(pb.ClientEvent(end_session=pb.EndSession(mode=mode)))
-            except (grpc.aio.AioRpcError, SessionEnded, RuntimeError):
+            except SessionEnded:
                 pass
         await self.half_close()
         if self.reader is not None and self.reader is not asyncio.current_task():
@@ -136,6 +175,9 @@ class _Stream:
             except asyncio.TimeoutError:
                 self._call.cancel()
                 self.reader.cancel()
+            except asyncio.CancelledError:
+                if not self.reader.cancelled():
+                    raise  # we were cancelled, not the reader
 
     async def _read_loop(self) -> None:
         try:
@@ -143,16 +185,23 @@ class _Stream:
                 event = await self._call.read()
                 if event is grpc.aio.EOF:
                     break
-                await self.session._handle(self, event)
+                try:
+                    await self.session._handle(self, event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:  # noqa: BLE001
+                    # One event the SDK could not handle (an enum value newer
+                    # than its protos, a broken callback) must not end the stream.
+                    log.exception("minimal_sdk: handling an event for %s failed",
+                                  self.session_id)
+                    self.session._enqueue(t.ErrorEvent(
+                        self.session_id, f"the SDK failed to handle an event: {error}", "sdk"))
         except grpc.aio.AioRpcError as error:
             if error.code() != grpc.StatusCode.CANCELLED:
                 self.session._enqueue(t.ErrorEvent(
                     self.session_id, f"stream failed: {error.details()}", "transport"))
         except asyncio.CancelledError:
             raise
-        except Exception:  # a bug in event handling must not wedge the stream
-            log.exception("minimal_sdk: event handling failed for %s", self.session_id)
-            self._call.cancel()
         finally:
             self.session._stream_finished(self)
 
@@ -315,12 +364,18 @@ class Session:
             return
         self._closed = True
         end_mode = pb.EndSession.TERMINATE if mode == "terminate" else pb.EndSession.DETACH
-        for task in list(self._pending.values()):
-            task.cancel()
-        await self._main.close(None if self._ended else end_mode)
-        await asyncio.gather(*(c.close(None) for c in list(self._children.values())),
-                             return_exceptions=True)
-        self._client._forget(self)
+        children = list(self._children)
+        try:
+            # EndSession first: abandoning a pending answer must never be what
+            # decides how the stream ends.
+            await self._main.close(None if self._ended else end_mode)
+        finally:
+            for task in list(self._pending.values()):
+                task.cancel()
+            await asyncio.gather(*(c.close(None) for c in list(self._children.values())),
+                                 return_exceptions=True)
+            self._client._forget(self)
+            await self._client._session_released([self.session_id, *children])
 
     async def __aenter__(self) -> Session:
         return self
@@ -389,13 +444,21 @@ class Session:
         self._children[child_id] = child
         try:
             await child.open()
-        except grpc.aio.AioRpcError as error:
+        except (grpc.aio.AioRpcError, SessionEnded) as error:
             self._children.pop(child_id, None)
             self._enqueue(t.ErrorEvent(self.session_id,
-                                       f"could not attach subagent {child_id}: {error.details()}",
+                                       f"could not attach subagent {child_id}: {error}",
                                        "transport"))
             return
-        await self._client._session_attached(child_id, parent=self.session_id)
+        try:
+            await self._client._session_attached(child_id, parent=self.session_id)
+        except Exception as error:  # noqa: BLE001 -- the child runs; only its SDK tools may not
+            log.warning("minimal_sdk: routing subagent %s's tool calls failed: %s",
+                        child_id, error)
+            self._enqueue(t.ErrorEvent(
+                self.session_id,
+                f"subagent {child_id}'s SDK tool calls could not be routed here: {error}",
+                "sdk"))
 
     def _answer_later(self, stream: _Stream, request_id: str, coro: Awaitable[None]) -> None:
         async def run() -> None:
@@ -403,8 +466,10 @@ class Session:
                 await coro
             except asyncio.CancelledError:
                 pass
-            except (grpc.aio.AioRpcError, SessionEnded):
+            except SessionEnded:
                 pass  # the stream went away; the request dies with it
+            except Exception:  # noqa: BLE001 -- a bug here must be visible
+                log.exception("minimal_sdk: answering request %s failed", request_id)
             finally:
                 self._pending.pop(request_id, None)
 
@@ -423,14 +488,20 @@ class Session:
             except Exception as error:  # noqa: BLE001 -- the callback is user code
                 log.exception("minimal_sdk: can_use_tool raised")
                 result = t.PermissionDeny(message=f"permission callback failed: {error}")
-            if result is True or isinstance(result, t.PermissionAllow):
-                response.decision = pb.PERMISSION_DECISION_ALLOW
-                if isinstance(result, t.PermissionAllow):
-                    offered = {g.key for g in request.grants}
-                    response.granted_keys.extend(k for k in result.granted_keys if k in offered)
-            elif isinstance(result, t.PermissionDeny):
-                response.deny_message = result.message
-                response.stop_turn = result.stop_turn
+            try:
+                if result is True or isinstance(result, t.PermissionAllow):
+                    response.decision = pb.PERMISSION_DECISION_ALLOW
+                    if isinstance(result, t.PermissionAllow):
+                        offered = {g.key for g in request.grants}
+                        response.granted_keys.extend(
+                            k for k in (result.granted_keys or []) if k in offered)
+                elif isinstance(result, t.PermissionDeny):
+                    response.deny_message = str(result.message or "")
+                    response.stop_turn = bool(result.stop_turn)
+            except Exception:  # noqa: BLE001 -- a malformed result denies
+                log.exception("minimal_sdk: can_use_tool returned an unusable result")
+                response = pb.PermissionResponse(request_id=request.request_id,
+                                                 decision=pb.PERMISSION_DECISION_DENY)
         await stream.write(pb.ClientEvent(permission_response=response))
 
     async def _answer_confirmation(self, stream: _Stream, ev: pb.ServerEvent) -> None:
@@ -462,8 +533,11 @@ class Session:
                 log.exception("minimal_sdk: on_prompt raised")
                 answer = None
             if isinstance(answer, t.PromptAnswer):
-                response.outcome = pb.PROMPT_OUTCOME_ANSWERED
-                response.answer_json = json.dumps(answer.answer)
+                try:
+                    response.answer_json = json.dumps(answer.answer)
+                    response.outcome = pb.PROMPT_OUTCOME_ANSWERED
+                except (TypeError, ValueError):
+                    log.exception("minimal_sdk: on_prompt's answer is not JSON")
             elif answer is t.PromptDismissed or isinstance(answer, t.PromptDismissed):
                 response.outcome = pb.PROMPT_OUTCOME_DISMISSED
         await stream.write(pb.ClientEvent(plugin_prompt_response=response))

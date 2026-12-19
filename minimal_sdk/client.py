@@ -15,7 +15,7 @@ from . import _convert, _paths, _transport
 from . import types as t
 from ._proto.minimal.v1 import session_service_pb2 as pb
 from ._proto.minimal.v1 import session_service_pb2_grpc as pb_grpc
-from .errors import MinimalError, PluginMissing, PluginRefused, ServerUnavailable
+from .errors import AlreadyExists, MinimalError, from_rpc
 from .presets import AgentDefinition
 from .session import RUN_MODES, Session, SessionInfo, run_mode_for
 from .tools import ToolHost, Toolset
@@ -83,25 +83,29 @@ class MinimalClient:
         self._ping_task: asyncio.Task[None] | None = None
         self._sessions: list[Session] = []
         self.tool_host: ToolHost | None = None
+        self._connect_lock = asyncio.Lock()
 
     # --- connection -----------------------------------------------------------
 
     async def connect(self) -> MinimalClient:
-        if self._channel is not None:
-            return self
-        await _transport.ensure_server(self.target, autospawn=self.options.autospawn,
-                                       server_bin=self.options.server_bin)
-        self._channel = _transport.make_channel(self.target)
-        self._stub = pb_grpc.SessionServiceStub(self._channel)
-        info = await _transport.check_server(self._stub)
-        if info is not None:
-            self.server_info = ServerInfo(info.version, info.abi_tag, info.pid)
-        self._ping_task = asyncio.create_task(self._ping_loop(), name="minimal-ping")
-        toolsets = self._served_toolsets(self.options)
-        if toolsets:
-            self.tool_host = ToolHost(self, toolsets)
+        """Connect (starting a local server if allowed). Idempotent and all-or-nothing:
+        a failure leaves the client unconnected, and a later call retries."""
+        async with self._connect_lock:
+            if self._channel is not None:
+                return self
+            toolsets = self._served_toolsets(self.options)  # validate before any I/O
+            await _transport.ensure_server(self.target, autospawn=self.options.autospawn,
+                                           server_bin=self.options.server_bin)
+            self._channel = _transport.make_channel(self.target)
+            self._stub = pb_grpc.SessionServiceStub(self._channel)
             try:
-                await self.tool_host.start()
+                info = await _transport.check_server(self._stub)
+                if info is not None:
+                    self.server_info = ServerInfo(info.version, info.abi_tag, info.pid)
+                self._ping_task = asyncio.create_task(self._ping_loop(), name="minimal-ping")
+                if toolsets:
+                    self.tool_host = ToolHost(self, toolsets)
+                    await self.tool_host.start()
             except BaseException:
                 self.tool_host = None
                 await self.close()
@@ -136,7 +140,8 @@ class MinimalClient:
                 "an AgentDefinition is installed as a preset file in the local config dir, "
                 f"which a remote server ({self.target}) cannot read: install it there "
                 "(AgentDefinition.install(config_dir)) and pass its name instead")
-        served = {ts.name for ts in (self.tool_host.toolsets if self.tool_host else [])}
+        hosted = self.tool_host.toolsets if self.tool_host else self._served_toolsets(self.options)
+        served = {ts.name for ts in hosted}
         missing = [name for name in agent.toolset_names() if name not in served]
         if missing:
             raise MinimalError(
@@ -146,18 +151,30 @@ class MinimalClient:
         return agent.install()
 
     async def close(self) -> None:
-        """Close every session this client opened (terminating them), then the channel."""
-        for session in list(self._sessions):
-            await session.close("terminate")
-        if self.tool_host is not None:
-            await self.tool_host.close()
-            self.tool_host = None
-        if self._ping_task is not None:
-            self._ping_task.cancel()
-            self._ping_task = None
-        if self._channel is not None:
-            await self._channel.close()
-            self._channel = None
+        """Close every session this client opened (terminating them), then the channel.
+
+        Every step runs even if an earlier one fails; the first failure is
+        raised at the end.
+        """
+        results = await asyncio.gather(*(s.close("terminate") for s in list(self._sessions)),
+                                       return_exceptions=True)
+        self._sessions.clear()
+        try:
+            if self.tool_host is not None:
+                host, self.tool_host = self.tool_host, None
+                await host.close()
+        finally:
+            if self._ping_task is not None:
+                task, self._ping_task = self._ping_task, None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if self._channel is not None:
+                channel, self._channel = self._channel, None
+                self._stub = None  # type: ignore[assignment]
+                await channel.close()
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                raise result
 
     async def __aenter__(self) -> MinimalClient:
         return await self.connect()
@@ -173,7 +190,7 @@ class MinimalClient:
             if self._open_streams == 0:
                 try:
                     await self._stub.Ping(pb.PingRequest(), timeout=1.0)
-                except grpc.aio.AioRpcError:
+                except Exception:  # noqa: BLE001 -- a heartbeat never takes the client down
                     pass
 
     def _stream_opened(self) -> None:
@@ -192,28 +209,48 @@ class MinimalClient:
         if self.tool_host is not None:
             await self.tool_host.bind(session_id)
 
+    async def _session_released(self, session_ids: list[str]) -> None:
+        """A closed session (and its children) no longer routes tool calls here."""
+        if self.tool_host is not None:
+            for session_id in session_ids:
+                await self.tool_host.unbind(session_id)
+
     def _merged(self, options: t.Options | None, overrides: dict[str, Any]) -> t.Options:
         base = options or self.options
         fields = {k: v for k, v in overrides.items() if v is not None}
         return dataclasses.replace(base, **fields) if fields else base
 
-    async def _unary(self, method: Any, request: Any, timeout: float = UNARY_TIMEOUT) -> Any:
+    async def _unary(self, rpc: str, request: Any, timeout: float = UNARY_TIMEOUT, *,
+                     plugin: str | None = None, method: str | None = None) -> Any:
+        """Call one unary RPC by name, connecting first if needed.
+
+        Every gRPC failure becomes a MinimalError (see errors.from_rpc).
+        """
         if self._channel is None:
             await self.connect()
         try:
-            return await method(request, timeout=timeout)
+            return await getattr(self._stub, rpc)(request, timeout=timeout)
         except grpc.aio.AioRpcError as error:
-            if error.code() == grpc.StatusCode.UNAVAILABLE:
-                raise ServerUnavailable(error.details()) from error
-            raise
+            raise from_rpc(error, plugin=plugin, method=method) from error
 
     # --- sessions --------------------------------------------------------------
 
-    async def _open(self, summary: pb.SessionSummary, options: t.Options) -> Session:
+    async def _open(self, summary: pb.SessionSummary, options: t.Options, *,
+                    created: bool) -> Session:
+        """Attach a stream to a session. If anything after the stream opens
+        fails, the stream is closed -- terminating the session when this call
+        `created` it, detaching otherwise -- before the error propagates."""
         session = Session(self, SessionInfo.from_proto(summary), options)
         await session._start()
         self._sessions.append(session)
-        await self._session_attached(session.session_id)
+        try:
+            await self._session_attached(session.session_id)
+        except BaseException:
+            try:
+                await session.close("terminate" if created else "detach")
+            except Exception:  # noqa: BLE001 -- the original failure is what matters
+                pass
+            raise
         return session
 
     async def create_session(self, options: t.Options | None = None, *,
@@ -228,8 +265,8 @@ class MinimalClient:
             name=opts.name or "", agent_preset=self._agent_name(opts.agent),
             project_root=_project_root(opts.cwd), run_mode=run_mode_for(opts),
             model=opts.model or "", signals=list(opts.signals))
-        response = await self._unary(self._stub.CreateSession, request, CREATE_TIMEOUT)
-        return await self._open(response.session, opts)
+        response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
+        return await self._open(response.session, opts, created=True)
 
     async def resume(self, session_id: str, options: t.Options | None = None, *,
                      agent: str | AgentDefinition | None = None, model: str | None = None) -> Session:
@@ -246,21 +283,23 @@ class MinimalClient:
             session_id=session_id, agent_preset=self._agent_name(opts.agent),
             model=opts.model or "", run_mode=run_mode_for(opts), signals=list(opts.signals))
         try:
-            response = await self._unary(self._stub.CreateSession, request, CREATE_TIMEOUT)
-        except grpc.aio.AioRpcError as error:
-            if error.code() != grpc.StatusCode.ALREADY_EXISTS:
-                raise
-            return await self.attach(session_id, opts)
-        return await self._open(response.session, opts)
+            response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
+        except AlreadyExists:
+            return await self.attach(session_id, opts)  # live: attach, don't revive
+        return await self._open(response.session, opts, created=False)
 
     async def attach(self, session_id: str, options: t.Options | None = None) -> Session:
         """Attach to a session that is live on the server, without resuming it."""
         opts = options or self.options
-        summary = await self._unary(self._stub.GetSession,
+        summary = await self._unary("GetSession",
                                     pb.GetSessionRequest(session_id=session_id))
-        session = await self._open(summary, opts)
+        session = await self._open(summary, opts, created=False)
         if opts.permission_mode is not None:
-            await session.set_permission_mode(opts.permission_mode)
+            try:
+                await session.set_permission_mode(opts.permission_mode)
+            except BaseException:
+                await session.close("detach")
+                raise
         return session
 
     async def fork(self, source_session_id: str, options: t.Options | None = None, *,
@@ -268,19 +307,26 @@ class MinimalClient:
                    agent: str | AgentDefinition | None = None, instruction: str | None = None) -> Session:
         """A new session seeded with the source's transcript (the source is untouched).
 
-        A non-empty `instruction` is submitted as the fork's first turn.
+        name/model/agent come from the arguments, else from `options` when
+        given; otherwise the fork keeps the SOURCE's model and preset (the
+        client's default Options do not override them). A non-empty
+        `instruction` is submitted as the fork's first turn.
         """
-        opts = self._merged(options, {"model": model, "agent": agent})
+        opts = self._merged(options, {"model": model, "agent": agent, "name": name})
+        explicit = options if options is not None else t.Options()
+        fork_name = name if name is not None else explicit.name
+        fork_model = model if model is not None else explicit.model
+        fork_agent = agent if agent is not None else explicit.agent
         request = pb.ForkSessionRequest(
-            source_session_id=source_session_id, name=name or "", model=model or "",
-            agent_preset=self._agent_name(agent), instruction=instruction or "")
+            source_session_id=source_session_id, name=fork_name or "", model=fork_model or "",
+            agent_preset=self._agent_name(fork_agent), instruction=instruction or "")
         if opts.permission_mode is not None or opts.can_use_tool is not None:
             request.run_mode = run_mode_for(opts)
-        response = await self._unary(self._stub.ForkSession, request, CREATE_TIMEOUT)
-        return await self._open(response.session, opts)
+        response = await self._unary("ForkSession", request, CREATE_TIMEOUT)
+        return await self._open(response.session, opts, created=True)
 
     async def get_session(self, session_id: str) -> SessionInfo:
-        summary = await self._unary(self._stub.GetSession,
+        summary = await self._unary("GetSession",
                                     pb.GetSessionRequest(session_id=session_id))
         return SessionInfo.from_proto(summary)
 
@@ -295,7 +341,7 @@ class MinimalClient:
                 include_subagents=include_subagents, limit=limit)
             if before is not None:
                 request.before_updated_at, request.before_id = before
-            response = await self._unary(self._stub.ListSessions, request)
+            response = await self._unary("ListSessions", request)
             if not response.sessions:
                 return
             for summary in response.sessions:
@@ -306,7 +352,7 @@ class MinimalClient:
                 return
 
     async def delete_session(self, session_id: str) -> None:
-        await self._unary(self._stub.DeleteSession,
+        await self._unary("DeleteSession",
                           pb.DeleteSessionRequest(session_id=session_id))
 
     async def get_messages(
@@ -323,7 +369,7 @@ class MinimalClient:
             request.before_seq = before_seq
         if after_seq is not None:
             request.after_seq = after_seq
-        response = await self._unary(self._stub.GetMessages, request)
+        response = await self._unary("GetMessages", request)
         return ([_convert.stored_message(session_id, m) for m in response.messages],
                 response.has_more)
 
@@ -331,7 +377,7 @@ class MinimalClient:
 
     async def list_models(self, *, refresh: bool = False) -> tuple[list[ModelInfo], str]:
         """(models, default_model)."""
-        response = await self._unary(self._stub.ListModels,
+        response = await self._unary("ListModels",
                                      pb.ListModelsRequest(refresh_discovery=refresh),
                                      30.0 if refresh else UNARY_TIMEOUT)
         return ([ModelInfo(m.ref, m.context_window_tokens, m.model_name)
@@ -340,15 +386,14 @@ class MinimalClient:
     async def list_agents(self, *, cwd: str | os.PathLike[str] | None = None
                           ) -> tuple[list[AgentPreset], str]:
         """(presets, default_agent_preset), project-local presets included."""
-        response = await self._unary(
-            self._stub.ListAgentPresets,
+        response = await self._unary("ListAgentPresets",
             pb.ListAgentPresetsRequest(project_root=_project_root(cwd)))
         return ([AgentPreset(p.name, p.description, p.color) for p in response.presets],
                 response.default_agent_preset)
 
     async def list_commands(self, *, cwd: str | os.PathLike[str] | None = None,
                             session_id: str = "") -> list[CommandInfo]:
-        response = await self._unary(self._stub.ListCommands, pb.ListCommandsRequest(
+        response = await self._unary("ListCommands", pb.ListCommandsRequest(
             project_root=_project_root(cwd), session_id=session_id))
         return [CommandInfo(c.name, c.summary,
                             _convert.enum_name(pb.CommandKind, c.kind, "COMMAND_KIND_"),
@@ -356,7 +401,7 @@ class MinimalClient:
 
     async def run_command(self, name: str, *args: str) -> t.CommandResult:
         """Run a sessionless /-command (one that needs no session, e.g. help)."""
-        response = await self._unary(self._stub.RunSessionlessCommand,
+        response = await self._unary("RunSessionlessCommand",
                                      pb.RunSessionlessCommandRequest(
                                          name=name.lstrip("/"),
                                          args=pb.CommandArgs(positional=list(args),
@@ -374,10 +419,8 @@ class MinimalClient:
         request = pb.PluginCallRequest(plugin_name=plugin, method=method,
                                        json_payload=json.dumps(payload if payload is not None
                                                                else {}))
-        try:
-            response = await self._unary(self._stub.PluginCall, request, timeout)
-        except grpc.aio.AioRpcError as error:
-            raise _plugin_error(plugin, method, error) from error
+        response = await self._unary("PluginCall", request, timeout, plugin=plugin,
+                                     method=method)
         return _convert.parse_json(response.payload) if response.payload else None
 
     async def plugin_subscribe(self, plugin: str, method: str,
@@ -395,21 +438,9 @@ class MinimalClient:
         except grpc.aio.AioRpcError as error:
             if error.code() == grpc.StatusCode.CANCELLED:
                 return
-            raise _plugin_error(plugin, method, error) from error
+            raise from_rpc(error, plugin=plugin, method=method) from error
         finally:
             call.cancel()
-
-
-def _plugin_error(plugin: str, method: str, error: grpc.aio.AioRpcError) -> Exception:
-    code = error.code()
-    if code == grpc.StatusCode.NOT_FOUND:
-        return PluginMissing(f"server plugin {plugin!r} has no method {method!r} "
-                             f"(is the plugin installed and enabled?): {error.details()}")
-    if code == grpc.StatusCode.FAILED_PRECONDITION:
-        return PluginRefused(error.details() or f"{plugin}.{method} refused")
-    if code == grpc.StatusCode.UNAVAILABLE:
-        return ServerUnavailable(error.details())
-    return error
 
 
 __all__ = ["MinimalClient", "ServerInfo", "AgentPreset", "ModelInfo", "CommandInfo",

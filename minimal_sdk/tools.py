@@ -95,7 +95,8 @@ def tool(
 
     def wrap(func: Callable[..., Any]) -> SdkTool:
         hints = typing.get_type_hints(func, include_extras=True)
-        context_param = next((p for p, h in hints.items() if h is ToolCall), None)
+        context_param = next((p for p, h in hints.items() if h is ToolCall and p != "return"),
+                             None)
         if input_schema is not None:
             schema, takes_dict = dict(input_schema), True
             schema.setdefault("type", "object")
@@ -129,8 +130,14 @@ class Toolset:
 # --- JSON schema from type hints -------------------------------------------------------
 
 
+_TYPEDDICT_MARKERS = tuple(m for m in (getattr(typing, "Required", None),
+                                        getattr(typing, "NotRequired", None)) if m is not None)
+
+
 def _type_schema(hint: Any) -> dict[str, Any]:
     origin = get_origin(hint)
+    if origin in _TYPEDDICT_MARKERS:  # TypedDict's Required[T] / NotRequired[T]
+        return _type_schema(get_args(hint)[0])
     if origin is typing.Annotated:
         base, *meta = get_args(hint)
         schema = _type_schema(base)
@@ -171,14 +178,38 @@ def _type_schema(hint: Any) -> dict[str, Any]:
              for f in dataclasses.fields(hint)])
     if typing.is_typeddict(hint):
         th = typing.get_type_hints(hint, include_extras=True)
-        required = getattr(hint, "__required_keys__", set(th))
-        return _object_schema([(k, v, k in required) for k, v in th.items()])
+        # __required_keys__ cannot see Required/NotRequired when annotations
+        # are strings (`from __future__ import annotations`), so the evaluated
+        # hint's own marker decides first.
+        declared = getattr(hint, "__required_keys__", set(th))
+
+        def required(key: str, value: Any) -> bool:
+            marker = get_origin(value)
+            if marker is getattr(typing, "NotRequired", None):
+                return False
+            if marker is getattr(typing, "Required", None):
+                return True
+            return key in declared
+
+        return _object_schema([(k, v, required(k, v)) for k, v in th.items()])
     return {}  # Any / unknown: unconstrained
 
 
+def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(schema.get("type"), str):
+        return {**schema, "type": [schema["type"], "null"]}
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
 def _object_schema(fields: list[tuple[str, Any, bool]]) -> dict[str, Any]:
-    properties = {name: _type_schema(hint) for name, hint, _ in fields}
-    required = [name for name, hint, req in fields if req and not _optional(hint)]
+    """`required` means "no default": the handler needs the argument. An
+    Optional with no default is required AND nullable; with a default the
+    model may simply omit it."""
+    properties = {}
+    for name, hint, req in fields:
+        schema = _type_schema(hint)
+        properties[name] = _nullable(schema) if req and _optional(hint) and schema else schema
+    required = [name for name, _hint, req in fields if req]
     schema: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         schema["required"] = required
@@ -216,7 +247,24 @@ def _content_text(content: Any) -> str:
         return content
     if content is None:
         return ""
-    return json.dumps(content, default=str)
+    try:
+        return json.dumps(content, default=str)
+    except (TypeError, ValueError):  # e.g. non-string dict keys
+        return str(content)
+
+
+def _answer(token: str | None, call_id: str, result: ToolResult) -> dict[str, Any]:
+    """The `result` payload; never raises, whatever the tool returned."""
+    answer: dict[str, Any] = {"token": token, "call_id": call_id,
+                              "content": _content_text(result.content),
+                              "is_error": bool(result.is_error)}
+    if result.display is not None:
+        try:
+            json.dumps(result.display)
+            answer["display"] = result.display
+        except (TypeError, ValueError):
+            log.warning("minimal_sdk: dropping a tool's display payload: not JSON")
+    return answer
 
 
 class ToolHost:
@@ -275,13 +323,15 @@ class ToolHost:
                                            {"token": self.token, "session_id": session_id})
 
     async def unbind(self, session_id: str) -> None:
+        if session_id not in self._bound:
+            return
         self._bound.discard(session_id)
         if self.token is not None:
             try:
                 await self._client.plugin_call(PLUGIN, "unbind",
                                                {"token": self.token, "session_id": session_id})
-            except MinimalError:
-                pass
+            except Exception as error:  # noqa: BLE001 -- the server forgets it at session end
+                log.info("minimal_sdk: unbinding %s failed: %s", session_id, error)
 
     async def _run(self) -> None:
         payload = {"protocol": PROTOCOL, "toolsets": [ts.wire() for ts in self.toolsets]}
@@ -327,7 +377,7 @@ class ToolHost:
                 try:
                     await self._client.plugin_call(PLUGIN, "bind",
                                                    {"token": self.token, "session_id": session_id})
-                except MinimalError as error:
+                except Exception as error:  # noqa: BLE001
                     log.warning("minimal_sdk: rebinding %s failed: %s", session_id, error)
             self._ready.set()
         elif kind == "call":
@@ -356,15 +406,11 @@ class ToolHost:
             except Exception as error:  # noqa: BLE001 -- user code
                 log.exception("minimal_sdk: tool %s raised", sdk_tool.name)
                 result = ToolResult(f"{type(error).__name__}: {error}", is_error=True)
-        answer: dict[str, Any] = {"token": token, "call_id": call_id,
-                                  "content": _content_text(result.content),
-                                  "is_error": result.is_error}
-        if result.display is not None:
-            answer["display"] = result.display
+        answer = _answer(token, call_id, result)
         try:
             await self._client.plugin_call(PLUGIN, "result", answer)
-        except MinimalError as error:
-            # The call already finished server-side (timed out or cancelled).
+        except Exception as error:  # noqa: BLE001
+            # Usually the call already finished server-side (timed out or cancelled).
             log.info("minimal_sdk: result for %s not delivered: %s", call_id, error)
 
     async def _invoke(self, sdk_tool: SdkTool, message: dict[str, Any]) -> Any:

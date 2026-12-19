@@ -206,7 +206,7 @@ def server_event(
             c.result_failure or None))
     elif kind == "background_task":
         b = ev.background_task
-        state = pb.BackgroundTaskEvent.State.Name(b.state).lower()
+        state = enum_name(pb.BackgroundTaskEvent.State, b.state, "")
         out.append(t.BackgroundTask(sid, b.tool_use_id, b.tool_name, b.command, state))
     elif kind == "session_rewound":
         r = ev.session_rewound

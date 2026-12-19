@@ -158,22 +158,21 @@ async def ensure_server(
 
     lock = _SpawnLock(socket)
     if not lock.try_acquire():
-        # Another client is spawning; wait for it to finish, then re-probe.
+        # Another client is spawning. Wait for its lock; once we hold it, the
+        # re-probe below finds its server -- or, if it failed or died, we
+        # spawn one ourselves (as the C++ client does).
         deadline = time.monotonic() + LOCK_WAIT
-        while time.monotonic() < deadline:
+        while not lock.try_acquire():
+            if time.monotonic() >= deadline:
+                raise ServerUnavailable(
+                    f"another client's server start at {socket} did not finish within "
+                    f"{LOCK_WAIT:.0f}s (log: {data / 'server-spawn.log'})")
             await asyncio.sleep(POLL_INTERVAL)
-            if lock.try_acquire():
-                lock.release()
-                break
-        if socket.exists() and await _probe(target, PROBE_TIMEOUT):
-            return
-        raise ServerUnavailable(
-            f"another client was starting a server at {socket}, and it never came up"
-        )
 
     try:
         # Re-probe under the lock: the previous holder may have just finished.
-        if await _probe(target, PROBE_TIMEOUT):
+        # No socket file means nothing listens -- skip the probe's timeout.
+        if socket.exists() and await _probe(target, PROBE_TIMEOUT):
             return
         log = data / "server-spawn.log"
         log_start = log.stat().st_size if log.exists() else 0
@@ -189,7 +188,7 @@ async def ensure_server(
                     )
             raise ServerUnavailable(
                 f"minimal-server did not accept connections within {STARTUP_TIMEOUT:.0f}s "
-                f"(log: {log})"
+                f"(log: {log}):\n{_log_tail(log, log_start)}"
             )
         finally:
             os.close(read_end)

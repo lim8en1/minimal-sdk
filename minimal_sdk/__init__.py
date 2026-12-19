@@ -2,11 +2,16 @@
 
 from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo, ServerInfo
 from .errors import (
+    AlreadyExists,
+    InvalidRequest,
     MinimalError,
+    NotFound,
     PluginMissing,
     PluginRefused,
+    RpcFailed,
     ServerUnavailable,
     SessionEnded,
+    Timeout,
     VersionMismatch,
 )
 from .presets import AgentDefinition
@@ -23,6 +28,7 @@ __all__ = [
     "MinimalClient", "Session", "SessionInfo", "ServerInfo", "AgentPreset", "ModelInfo",
     "CommandInfo", "SyncClient", "SyncSession", "query", "query_sync", "MinimalError",
     "ServerUnavailable", "VersionMismatch", "SessionEnded", "PluginMissing", "PluginRefused",
+    "NotFound", "AlreadyExists", "InvalidRequest", "Timeout", "RpcFailed",
     "AgentDefinition", "tool", "Toolset", "ToolResult", "ToolCall", "SdkTool", "ToolHost",
     *_types_all,
 ]

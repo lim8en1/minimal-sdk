@@ -83,7 +83,16 @@ def test_resolve_target_relative_and_default(monkeypatch, fake):
         _paths.resolve_target("bareword")
 
 
-def test_dirs_reject_relative(monkeypatch):
+def test_relative_dirs_are_ignored_like_the_cpp_client(monkeypatch, tmp_path):
+    # review: the binaries ignore a relative dir with a warning; raising made
+    # the SDK fail where `minimal` works.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setenv("MINIMAL_CONFIG_DIR", "relative")
-    with pytest.raises(ValueError):
-        _paths.config_dir()
+    with pytest.warns(UserWarning, match="relative"):
+        assert _paths.config_dir() == tmp_path / ".config" / "minimal"
+    monkeypatch.delenv("MINIMAL_DATA_DIR", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", "also/relative")
+    with pytest.warns(UserWarning, match="relative"):
+        assert _paths.data_dir() == tmp_path / ".local" / "share" / "minimal"

@@ -340,16 +340,25 @@ OnPrompt = Callable[[PluginPrompt], MaybeAwaitable]
 
 
 class PermissionMode(str, enum.Enum):
-    """Mirrors PermissionRunMode.
+    """Mirrors PermissionRunMode, spelled as the server spells it (and as
+    SessionMetadata.permission_mode reports it).
 
     ALLOW_ONLY turns every "ask" into a deny (no human attached); NORMAL
     sends asks to `can_use_tool`; BYPASS auto-approves (configured denies
-    still apply).
+    still apply). "allow_only" is accepted as an alias.
     """
 
-    ALLOW_ONLY = "allow_only"
+    ALLOW_ONLY = "allow-only"
     NORMAL = "normal"
     BYPASS = "bypass"
+
+    @classmethod
+    def _missing_(cls, value: object) -> PermissionMode | None:
+        if isinstance(value, str):
+            for member in cls:
+                if member.value == value.replace("_", "-"):
+                    return member
+        return None
 
 
 # --- Options -----------------------------------------------------------------
@@ -392,7 +401,7 @@ class Options:
     signals: list[str] = field(default_factory=list)
     resume: str | None = None
     # permissions and prompts
-    permission_mode: PermissionMode | Literal["allow_only", "normal", "bypass"] | None = None
+    permission_mode: PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"] | None = None
     can_use_tool: CanUseTool | None = None
     on_confirmation: OnConfirmation | None = None
     on_prompt: OnPrompt | None = None
