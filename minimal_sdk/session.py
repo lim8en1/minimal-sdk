@@ -19,8 +19,10 @@ session_service.proto):
 from __future__ import annotations
 
 import asyncio
+import collections
 import inspect
 import json
+import shlex
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Literal
@@ -220,9 +222,12 @@ class Session:
         self.info = info
         self.options = options
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._held: collections.deque[Any] = collections.deque()  # read before _queue
         self._main = _Stream(self, info.session_id, child=False)
         self._children: dict[str, _Stream] = {}
-        self._pending: dict[str, asyncio.Task[None]] = {}
+        # Keyed by (session id, request id): the server numbers prompts PER
+        # SESSION ("perm-1"), so a parent and its subagent can reuse an id.
+        self._pending: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._turn_errors: list[str] = []
         self._command_seq = 0
         self._awaiting_commands: set[str] = set()
@@ -264,7 +269,7 @@ class Session:
         request_id = f"sdk-{self._command_seq}"
         name = name.lstrip("/")
         cmd_args = pb.CommandArgs(positional=list(args),
-                                  raw=raw if raw is not None else " ".join(args))
+                                  raw=raw if raw is not None else shlex.join(args))
         self._awaiting_commands.add(request_id)
         await self._main.write(pb.ClientEvent(command=pb.CommandInvocation(
             request_id=request_id, name=name, args=cmd_args)))
@@ -303,12 +308,17 @@ class Session:
 
     # --- reading ------------------------------------------------------------
 
+    async def _next(self) -> Any:
+        if self._held:
+            return self._held.popleft()
+        return await self._queue.get()
+
     async def receive_messages(self) -> AsyncIterator[t.Message]:
         """Every item, until the session ends or is closed."""
         while True:
-            item = await self._queue.get()
+            item = await self._next()
             if item is _END:
-                self._queue.put_nowait(_END)  # later readers end too
+                self._held.appendleft(_END)  # later readers end too
                 return
             yield item
 
@@ -318,18 +328,31 @@ class Session:
         Ends at the session's ResultMessage -- unless the turn spawned
         subagents or background work, in which case it reads on (more turns
         may run as their results wake the session) until SessionIdle, like
-        `minimal -p`. Also ends at a CommandResult for a command that did not
+        `minimal -p`; the subagents' own output is all delivered before that
+        SessionIdle. Also ends at a CommandResult for a command that did not
         submit a turn, and when the session ends.
         """
         detached = False
         seen_result = False
         active = False
         sid = self.session_id
-        async for item in self.receive_messages():
-            yield item
+        while True:
+            item = await self._next()
+            if item is _END:
+                self._held.appendleft(_END)
+                return
             if item.session_id != sid:
+                yield item
                 continue
-            if isinstance(item, (t.SubagentStarted,)) or (
+            if isinstance(item, t.SessionIdle) and active and (seen_result or detached):
+                # Subagent output rides its own streams, so it can arrive
+                # after the parent's idle: deliver it first.
+                async for child_item in self._settle_children():
+                    yield child_item
+                yield item
+                return
+            yield item
+            if isinstance(item, t.SubagentStarted) or (
                 isinstance(item, t.BackgroundTask) and item.state == "started"
             ):
                 detached = True
@@ -346,12 +369,25 @@ class Session:
                 self._awaiting_commands.discard(item.request_id)
                 if not item.submitted_turn:
                     return
-            if isinstance(item, t.SessionIdle) and active and (seen_result or detached):
-                return
+
+    async def _settle_children(self) -> AsyncIterator[t.Message]:
+        """Wait for the child streams to finish, then yield their queued
+        output; everything else stays queued, in order, for the next reader."""
+        readers = [c.reader for c in self._children.values() if c.reader is not None]
+        if readers:
+            await asyncio.wait(readers, timeout=DRAIN_TIMEOUT)
+        keep: list[Any] = []
+        while not self._queue.empty():
+            item = self._queue.get_nowait()
+            if item is not _END and item.session_id != self.session_id:
+                yield item
+            else:
+                keep.append(item)
+        self._held.extend(keep)
 
     async def messages(
         self, *, limit: int = 0, before_seq: int | None = None, after_seq: int | None = None
-    ) -> tuple[list[t.StoredMessage], bool]:
+    ) -> t.MessagePage:
         """One page of the stored transcript (see MinimalClient.get_messages)."""
         return await self._client.get_messages(
             self.session_id, limit=limit, before_seq=before_seq, after_seq=after_seq)
@@ -411,24 +447,27 @@ class Session:
                                self._answer_prompt(stream, ev))
             return
         if kind == "prompt_resolved":
-            task = self._pending.pop(ev.prompt_resolved.request_id, None)
+            task = self._pending.pop((stream.session_id, ev.prompt_resolved.request_id), None)
             if task is not None:
                 task.cancel()  # another client answered first
             return
-        if kind == "subagent_started":
-            await self._attach_child(ev.subagent_started.child_session_id)
-
-        items = _convert.server_event(ev, stream.assembler,
-                                      partial=self.options.include_partial_messages)
-        is_main = not stream.child and ev.session_id in ("", self.session_id)
-        for item in items:
-            if is_main and isinstance(item, t.ErrorEvent):
-                self._turn_errors.append(item.message)
-            if is_main and isinstance(item, t.ResultMessage):
-                item.errors, self._turn_errors = self._turn_errors, []
-            if stream.child and not self.options.include_subagent_messages:
-                continue
-            self._enqueue(item)
+        try:
+            items = _convert.server_event(ev, stream.assembler,
+                                          partial=self.options.include_partial_messages)
+            is_main = not stream.child and ev.session_id in ("", self.session_id)
+            for item in items:
+                if is_main and isinstance(item, t.ErrorEvent):
+                    self._turn_errors.append(item.message)
+                if is_main and isinstance(item, t.ResultMessage):
+                    item.errors, self._turn_errors = self._turn_errors, []
+                if stream.child and not self.options.include_subagent_messages:
+                    continue
+                self._enqueue(item)
+        finally:
+            # After its SubagentStarted is queued (the child's output must not
+            # precede it), and always: an unattached child is terminated.
+            if kind == "subagent_started":
+                await self._attach_child(ev.subagent_started.child_session_id)
 
         if stream.child and kind in ("turn_completed", "session_ended"):
             # Like `minimal -p`: a child is followed through its turn, then
@@ -461,6 +500,8 @@ class Session:
                 "sdk"))
 
     def _answer_later(self, stream: _Stream, request_id: str, coro: Awaitable[None]) -> None:
+        key = (stream.session_id, request_id)
+
         async def run() -> None:
             try:
                 await coro
@@ -471,9 +512,11 @@ class Session:
             except Exception:  # noqa: BLE001 -- a bug here must be visible
                 log.exception("minimal_sdk: answering request %s failed", request_id)
             finally:
-                self._pending.pop(request_id, None)
+                if self._pending.get(key) is task:
+                    del self._pending[key]
 
-        self._pending[request_id] = asyncio.create_task(run())
+        task = asyncio.create_task(run())
+        self._pending[key] = task
 
     async def _answer_permission(self, stream: _Stream, ev: pb.ServerEvent) -> None:
         request = _convert.permission_request(ev)

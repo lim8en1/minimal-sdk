@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import signal
+import socket as socket_module
 import subprocess
 import tempfile
 import threading
@@ -106,6 +107,7 @@ class Arena:
         self.config = self.root / "config"
         self.data = self.root / "data"
         self.socket = self.root / "s.sock"
+        self.log = self.root / "server.log"
         self.project = self.root / "project"
         self.project.mkdir()
         self.config.mkdir()
@@ -113,10 +115,14 @@ class Arena:
                         MINIMAL_DATA_DIR=str(self.data),
                         XDG_STATE_HOME=str(self.root / "state"),
                         XDG_RUNTIME_DIR=str(self.root / "run"))
-        subprocess.run(["cmake", f"-DMINIMAL_SEED_SOURCE={self.source / 'bundled'}",
-                        f"-DMINIMAL_SEED_CONFIG_DIR={self.config}", "-P",
-                        str(self.source / "cmake" / "SeedConfig.cmake")],
-                       check=True, capture_output=True)
+        try:
+            subprocess.run(["cmake", f"-DMINIMAL_SEED_SOURCE={self.source / 'bundled'}",
+                            f"-DMINIMAL_SEED_CONFIG_DIR={self.config}", "-P",
+                            str(self.source / "cmake" / "SeedConfig.cmake")],
+                           check=True, capture_output=True)
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise
         self.write("providers.json", {"providers": {"local": {
             "backend": "openai", "url": f"http://127.0.0.1:{provider.port}/v1",
             "models": {"m": {}}}}})
@@ -127,7 +133,7 @@ class Arena:
         self.write("plugins.d/cost-tracker.json", {
             "rate_sources": [{"format": "litellm", "url": "http://127.0.0.1:9/x"}],
             "rates_fetch_timeout_ms": 200})
-        self.process: subprocess.Popen[str] | None = None
+        self.process: subprocess.Popen[bytes] | None = None
 
     def write(self, name: str, doc: Any) -> None:
         path = self.config / name
@@ -135,27 +141,49 @@ class Arena:
         path.write_text(json.dumps(doc) if not isinstance(doc, str) else doc)
 
     def start(self) -> None:
-        self.process = subprocess.Popen(
-            [str(self.server_bin), "--listen", str(self.socket)], env=self.env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # The server's output goes to a file, never an undrained pipe (a full
+        # pipe would block the server in write(2) and hang every RPC).
+        with self.log.open("wb") as log:
+            self.process = subprocess.Popen(
+                [str(self.server_bin), "--listen", str(self.socket)], env=self.env,
+                stdout=log, stderr=subprocess.STDOUT)
         deadline = time.time() + 30
-        while not self.socket.exists():
+        while not self._accepting():
             if self.process.poll() is not None or time.time() > deadline:
-                output = self.process.stdout.read() if self.process.stdout else ""
-                raise RuntimeError(f"minimal-server did not start:\n{output}")
+                self.stop()  # a hung server is killed, not waited on forever
+                raise RuntimeError(f"minimal-server did not start:\n{self.log_tail()}")
             time.sleep(0.05)
 
+    def _accepting(self) -> bool:
+        """Accepting connections -- not merely bound (the socket file exists)."""
+        if not self.socket.exists():
+            return False
+        probe = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+        try:
+            probe.connect(str(self.socket))
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.close()
+
+    def log_tail(self, limit: int = 6000) -> str:
+        try:
+            return self.log.read_text(errors="replace")[-limit:]
+        except OSError:
+            return ""
+
     def stop(self) -> str:
-        output = ""
+        """Stop the server this arena started (if any); returns its log's tail."""
         if self.process is not None:
             self.process.send_signal(signal.SIGTERM)
             try:
-                output, _ = self.process.communicate(timeout=20)
+                self.process.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 self.process.kill()
-                output, _ = self.process.communicate()
+                self.process.wait()
             self.process = None
-        return output or ""
+        return self.log_tail()
 
     def close(self) -> None:
         self.stop()

@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 license = "Apache-2.0"
 dependencies = [
     "grpcio>=1.86.1",
-    "protobuf>=7.35.1",
+    "protobuf>=7.35.1,<8",  # the generated code needs the 7.x runtime
 ]
 
 [dependency-groups]

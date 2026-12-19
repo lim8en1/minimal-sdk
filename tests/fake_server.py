@@ -112,6 +112,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.sdk_tools = FakeSdkTools()
         self.stored: dict[str, list[pb.StoredMessage]] = {}
         self.fork_requests: list[pb.ForkSessionRequest] = []
+        self.listed: list[pb.SessionSummary] = []
         self.server_info_status: grpc.StatusCode | None = None
         self.plugin_status: grpc.StatusCode | None = None
         self._next = 0
@@ -159,7 +160,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
         tools.queues.append(queue)
         token = f"tok{len(tools.queues)}"
         yield pb.PluginCallResponse(payload=json.dumps({"type": "ready", "token": token,
-                                                        "protocol": 1}))
+                                                        "protocol": tools.ready_protocol}))
         while True:
             message = await queue.get()
             if message is None:
@@ -177,7 +178,23 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     async def GetMessages(self, request: pb.GetMessagesRequest, context: Any) -> Any:
         rows = self.stored.get(request.session_id, [])
-        return pb.GetMessagesResponse(messages=list(reversed(rows)), has_more=False)
+        compactions = [pb.CompactionEvent(at_seq=1, boundary_seq=0, summary="folded",
+                                          trigger="auto")] if rows else []
+        return pb.GetMessagesResponse(messages=list(reversed(rows)), has_more=False,
+                                      compactions=compactions)
+
+    async def ListSessions(self, request: pb.ListSessionsRequest, context: Any) -> Any:
+        # Like the real server: the page size is capped (here at 2).
+        ordered = sorted(self.listed, key=lambda s: (-s.updated_at_unix_ms, s.session_id))
+        if request.HasField("before_id"):
+            cursor = (-request.before_updated_at, request.before_id)
+            ordered = [s for s in ordered if (-s.updated_at_unix_ms, s.session_id) > cursor]
+        return pb.ListSessionsResponse(sessions=ordered[:min(request.limit or 2, 2)])
+
+    async def ListCommands(self, request: Any, context: Any) -> Any:
+        return pb.ListCommandsResponse(commands=[
+            pb.CommandInfo(name="secret", summary="set a secret", sensitive_args=True,
+                           kind=pb.COMMAND_KIND_HARNESS, requires_session=False)])
 
     async def PluginCall(self, request: pb.PluginCallRequest, context: Any) -> Any:
         self.plugin_calls.append(request)
@@ -203,6 +220,7 @@ class FakeSdkTools:
         self.fail_bind: Callable[[str], bool] = lambda session_id: False
         self.result_event: asyncio.Event | None = None
         self.refuse_serve: str | None = None
+        self.ready_protocol = 1
 
     async def call(self, request: pb.PluginCallRequest, context: Any) -> str:
         payload = json.loads(request.json_payload or "{}")

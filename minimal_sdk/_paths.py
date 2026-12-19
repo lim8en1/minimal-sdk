@@ -81,6 +81,8 @@ def resolve_target(server: str | os.PathLike[str] | None) -> str:
     if isinstance(server, os.PathLike):
         return _unix(Path(server).resolve())
     text = str(server)
+    if text.startswith(UNIX_SCHEME):
+        return _unix(Path(text[len(UNIX_SCHEME):]))  # the length limit applies here too
     if "://" in text:
         return text
     looks_like_path = (

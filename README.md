@@ -107,7 +107,9 @@ The model sees the tool as `sdk__orders__lookup_order`.
   error result.
 - **Context.** A parameter annotated `ToolCall` receives the call's context.
 - **Cancellation.** If the turn is cancelled, the server tells the SDK, which
-  cancels the tool's task.
+  cancels the tool's task. An async tool stops at its next `await`. A sync tool
+  runs in a worker thread, which Python cannot interrupt: its result is simply
+  discarded, so make long sync tools async if they must stop promptly.
 
 **How it works.** The server's bundled `sdk-tools` plugin publishes each
 toolset as tool source `sdk`. The plugin pushes each call to this process,

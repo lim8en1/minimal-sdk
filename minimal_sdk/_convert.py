@@ -42,7 +42,8 @@ def content_block(block: cpb.ContentBlock) -> t.ContentBlock:
         return t.TextBlock(block.text.text)
     if kind == "thinking":
         sig = block.thinking.signature if block.thinking.HasField("signature") else None
-        return t.ThinkingBlock(block.thinking.text, sig)
+        data = block.thinking.data if block.thinking.HasField("data") else None
+        return t.ThinkingBlock(block.thinking.text, sig, data)
     if kind == "tool_use":
         return t.ToolUseBlock(block.tool_use.id, block.tool_use.name,
                               struct_to_dict(block.tool_use.input))
@@ -50,7 +51,8 @@ def content_block(block: cpb.ContentBlock) -> t.ContentBlock:
         r = block.tool_result
         return t.ToolResultBlock(
             r.tool_use_id, [content_block(c) for c in r.content], r.is_error,
-            r.summary if r.HasField("summary") else None)
+            r.summary if r.HasField("summary") else None,
+            parse_json(r.display_json) if r.HasField("display_json") else None)
     return t.TextBlock("")
 
 
@@ -63,6 +65,20 @@ def stored_message(session_id: str, stored: pb.StoredMessage) -> t.StoredMessage
         msg = t.UserMessage(session_id, content)
     return t.StoredMessage(stored.seq, msg, stored.created_at_unix_ms,
                            stored.agent_preset, stored.model)
+
+
+def command_result(session_id: str, r: pb.CommandResult) -> t.CommandResult:
+    display = enum_name(pb.CommandDisplay, r.display, "COMMAND_DISPLAY_")
+    return t.CommandResult(session_id, r.request_id,
+                           enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
+                           r.message, r.submitted_turn,
+                           "status" if display == "unspecified" else display, r.view_hint)
+
+
+def compaction(session_id: str, c: pb.CompactionEvent) -> t.Compaction:
+    return t.Compaction(session_id, c.trigger, c.folded_messages, c.tokens_before,
+                        c.tokens_after, c.summary, c.skipped, c.warning, c.at_seq,
+                        c.boundary_seq, c.created_at_unix_ms)
 
 
 def parse_json(text: str) -> Any:
@@ -81,6 +97,10 @@ class Assembler:
 
     def __init__(self, session_id: str) -> None:
         self.session_id = session_id
+        self._reset()
+
+    def discard(self) -> None:
+        """Drop a half-assembled message (its deltas fell into a stream hole)."""
         self._reset()
 
     def _reset(self) -> None:
@@ -174,15 +194,13 @@ def server_event(
             sid, e.tool_use_id, e.tool_name, e.started, e.summary,
             struct_to_dict(e.input) if e.HasField("input") else None,
             e.is_error if e.HasField("is_error") else None, e.duration_ms,
-            e.backgroundable))
+            e.backgroundable, e.started_at_unix_ms, e.command_request_id))
     elif kind == "tool_output_delta":
         out.append(t.ToolOutput(sid, ev.tool_output_delta.tool_use_id,
                                 ev.tool_output_delta.chunk))
     elif kind == "command_result":
         r = ev.command_result
-        out.append(t.CommandResult(sid, r.request_id,
-                                   enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
-                                   r.message, r.submitted_turn))
+        out.append(command_result(sid, r))
     elif kind == "subagent_started":
         s = ev.subagent_started
         out.append(t.SubagentStarted(sid, s.child_session_id, s.task, s.blocking))
@@ -217,6 +235,7 @@ def server_event(
             out.append(flushed)
         out.append(t.SessionEndedEvent(sid))
     elif kind == "resync_required":
+        assembler.discard()  # deltas on both sides of the hole must not be stitched
         out.append(t.ResyncRequired(sid, ev.resync_required.reason))
     elif kind == "notice":
         out.append(t.Notice(sid, ev.notice.message))
@@ -228,9 +247,7 @@ def server_event(
     elif kind == "turn_started":
         out.append(t.TurnStarted(sid, ev.turn_started.turn_id))
     elif kind == "compaction":
-        c = ev.compaction
-        out.append(t.Compaction(sid, c.trigger, c.folded_messages, c.tokens_before,
-                                c.tokens_after, c.summary, c.skipped, c.warning))
+        out.append(compaction(sid, ev.compaction))
     elif kind == "session_idle":
         out.append(t.SessionIdle(sid))
     return out

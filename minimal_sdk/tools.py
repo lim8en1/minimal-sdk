@@ -22,6 +22,7 @@ import enum
 import inspect
 import json
 import logging
+import re
 import types as pytypes
 import typing
 from dataclasses import dataclass, field
@@ -38,6 +39,17 @@ PLUGIN = "sdk-tools"
 PROTOCOL = 1
 READY_TIMEOUT = 10.0
 REFUSAL_RETRY = 3.0  # a restarted client may race its own previous connection
+# The sdk-tools plugin's naming rules (minimal's plugins/server/sdk-tools/naming.cpp):
+# provider-safe characters, no "__" (the separator), no trailing "_"; the full
+# "sdk__<toolset>__<tool>" at most 64 characters.
+_NAME = re.compile(r"[A-Za-z0-9_-]+")
+MAX_TOOL_NAME = 64
+
+
+def _check_name(kind: str, name: str) -> None:
+    if not _NAME.fullmatch(name) or "__" in name or name.endswith("_"):
+        raise ValueError(f"invalid {kind} name {name!r}: use [A-Za-z0-9_-], "
+                         "no '__', no trailing '_'")
 RECONNECT_BACKOFF = (0.25, 0.5, 1.0, 2.0, 5.0)
 
 
@@ -115,10 +127,16 @@ class Toolset:
     tools: list[SdkTool] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        _check_name("toolset", self.name)
         self.tools = [t if isinstance(t, SdkTool) else tool(t) for t in self.tools]
         names = [t.name for t in self.tools]
         if len(set(names)) != len(names):
             raise ValueError(f"toolset {self.name!r} has duplicate tool names")
+        for name in names:
+            _check_name("tool", name)
+            full = f"sdk__{self.name}__{name}"
+            if len(full) > MAX_TOOL_NAME:
+                raise ValueError(f"tool name {full!r} is over {MAX_TOOL_NAME} characters")
 
     def wire(self) -> dict[str, Any]:
         return {"name": self.name, "tools": [t.wire() for t in self.tools]}
@@ -306,8 +324,12 @@ class ToolHost:
 
     async def close(self) -> None:
         self._closing = True
-        for task in list(self._calls.values()):
+        calls = list(self._calls.values())
+        for task in calls:
             task.cancel()
+        # Wait for them: a call finishing later would answer through a client
+        # that has closed (and would reconnect it).
+        await asyncio.gather(*calls, return_exceptions=True)
         if self._loop_task is not None:
             self._loop_task.cancel()
             try:
@@ -343,7 +365,8 @@ class ToolHost:
                 async for message in self._client.plugin_subscribe(PLUGIN, "serve", payload):
                     attempt = 0
                     refused_since = None
-                    await self._on_message(message)
+                    if await self._on_message(message) is False:
+                        return
             except PluginRefused as error:
                 # Usually our own previous connection, not yet noticed as gone.
                 now = loop.time()
@@ -367,11 +390,17 @@ class ToolHost:
             attempt += 1
             await asyncio.sleep(delay)
 
-    async def _on_message(self, message: Any) -> None:
+    async def _on_message(self, message: Any) -> bool | None:
+        """Handle one push; False means stop serving."""
         if not isinstance(message, dict):
             return
         kind = message.get("type")
         if kind == "ready":
+            if message.get("protocol") != PROTOCOL:
+                self._failure = MinimalError(
+                    f"the server's sdk-tools plugin speaks protocol {message.get('protocol')}, "
+                    f"this SDK speaks {PROTOCOL}: upgrade the older of the two")
+                return False  # stop: start() reports the failure
             self.token = message["token"]
             for session_id in list(self._bound):  # after a reconnect
                 try:

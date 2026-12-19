@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+import time
 
 import pytest
 
@@ -49,8 +51,8 @@ async def test_session_turns_history_resume_fork(live, provider):
             await collect(session.receive_response())
         await session.close("detach")
 
-        rows, _ = await client.get_messages(sid)
-        roles = [type(r.message) for r in sorted(rows, key=lambda r: r.seq)]
+        page = await client.get_messages(sid)
+        roles = [type(r.message) for r in sorted(page.messages, key=lambda r: r.seq)]
         assert roles == [UserMessage, AssistantMessage, UserMessage, AssistantMessage]
 
         listed = [s.session_id async for s in client.list_sessions(cwd=live.cwd)]
@@ -90,25 +92,45 @@ def test_query_sync_end_to_end(live, provider):
     assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["sync reply"]
 
 
+def _servers_listening_on(socket_path) -> list[int]:
+    found = subprocess.run(["pgrep", "-f", f"minimal-server --listen {socket_path}"],
+                           capture_output=True, text=True)
+    return [int(pid) for pid in found.stdout.split()]
+
+
+def _stop(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    for _ in range(200):  # wait for it to exit (not our child: no waitpid)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+
 async def test_autospawn(arena, provider, monkeypatch):
     # No server running: the SDK must start one from MINIMAL_SERVER_BIN, using
-    # the same config/data dirs (they are inherited through the environment).
-    for key in ("MINIMAL_CONFIG_DIR", "MINIMAL_DATA_DIR"):
+    # the arena's sandbox (inherited through the environment).
+    for key in ("MINIMAL_CONFIG_DIR", "MINIMAL_DATA_DIR", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
         monkeypatch.setenv(key, arena.env[key])
     monkeypatch.setenv("MINIMAL_SERVER_BIN", str(arena.server_bin))
     provider.script.append("spawned")
     options = Options(cwd=arena.project)  # default socket under MINIMAL_DATA_DIR
-    pid = None
+    socket_path = arena.data / "server.sock"
     try:
         async with MinimalClient(options) as client:
             assert client.server_info is not None
-            pid = client.server_info.pid
+            assert client.server_info.pid in _servers_listening_on(socket_path)
             session = await client.create_session()
             await session.query("hi")
             items = await collect(session.receive_response())
             assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["spawned"]
             await session.close("terminate")
-        assert (arena.data / "server.sock").exists()
+        assert socket_path.exists()
     finally:
-        if pid:
-            os.kill(pid, signal.SIGTERM)
+        # Whatever failed, the spawned server must not outlive the arena.
+        for pid in _servers_listening_on(socket_path):
+            _stop(pid)

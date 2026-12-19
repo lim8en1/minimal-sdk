@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
@@ -54,6 +55,8 @@ class CommandInfo:
     kind: str
     read_only: bool
     requires_session: bool
+    # The arguments may carry a credential: never persist the command line.
+    sensitive_args: bool = False
 
 
 def _project_root(cwd: str | os.PathLike[str] | None) -> str:
@@ -216,9 +219,10 @@ class MinimalClient:
                 await self.tool_host.unbind(session_id)
 
     def _merged(self, options: t.Options | None, overrides: dict[str, Any]) -> t.Options:
+        """A session's own copy of its options: changing session.options never
+        changes the client's defaults or another session's."""
         base = options or self.options
-        fields = {k: v for k, v in overrides.items() if v is not None}
-        return dataclasses.replace(base, **fields) if fields else base
+        return dataclasses.replace(base, **{k: v for k, v in overrides.items() if v is not None})
 
     async def _unary(self, rpc: str, request: Any, timeout: float = UNARY_TIMEOUT, *,
                      plugin: str | None = None, method: str | None = None) -> Any:
@@ -290,7 +294,7 @@ class MinimalClient:
 
     async def attach(self, session_id: str, options: t.Options | None = None) -> Session:
         """Attach to a session that is live on the server, without resuming it."""
-        opts = options or self.options
+        opts = self._merged(options, {})
         summary = await self._unary("GetSession",
                                     pb.GetSessionRequest(session_id=session_id))
         session = await self._open(summary, opts, created=False)
@@ -346,10 +350,10 @@ class MinimalClient:
                 return
             for summary in response.sessions:
                 yield SessionInfo.from_proto(summary)
+            # The server caps the page size, so a page shorter than `limit` is
+            # not the end; only an empty page is.
             last = response.sessions[-1]
             before = (last.updated_at_unix_ms, last.session_id)
-            if limit and len(response.sessions) < limit:
-                return
 
     async def delete_session(self, session_id: str) -> None:
         await self._unary("DeleteSession",
@@ -358,20 +362,26 @@ class MinimalClient:
     async def get_messages(
         self, session_id: str, *, limit: int = 0, before_seq: int | None = None,
         after_seq: int | None = None,
-    ) -> tuple[list[t.StoredMessage], bool]:
-        """One page of a stored transcript: (messages, has_more).
+    ) -> t.MessagePage:
+        """One page of a stored transcript, with the compactions that ran in it.
 
-        Default: the newest page, descending by seq. after_seq: the rows after
-        it, ascending (has_more then means newer rows remain).
+        Default: the newest page, descending by seq. before_seq: the page
+        before it (paging back). after_seq: every row after it, ascending
+        (has_more then means newer rows remain). before_seq and after_seq are
+        mutually exclusive. limit 0 takes the server's page size.
         """
+        if before_seq is not None and after_seq is not None:
+            raise ValueError("before_seq and after_seq are mutually exclusive")
         request = pb.GetMessagesRequest(session_id=session_id, limit=limit)
         if before_seq is not None:
             request.before_seq = before_seq
         if after_seq is not None:
             request.after_seq = after_seq
         response = await self._unary("GetMessages", request)
-        return ([_convert.stored_message(session_id, m) for m in response.messages],
-                response.has_more)
+        return t.MessagePage(
+            [_convert.stored_message(session_id, m) for m in response.messages],
+            response.has_more,
+            [_convert.compaction(session_id, c) for c in response.compactions])
 
     # --- catalogs and commands ---------------------------------------------------
 
@@ -397,7 +407,8 @@ class MinimalClient:
             project_root=_project_root(cwd), session_id=session_id))
         return [CommandInfo(c.name, c.summary,
                             _convert.enum_name(pb.CommandKind, c.kind, "COMMAND_KIND_"),
-                            c.read_only, c.requires_session) for c in response.commands]
+                            c.read_only, c.requires_session, c.sensitive_args)
+                for c in response.commands]
 
     async def run_command(self, name: str, *args: str) -> t.CommandResult:
         """Run a sessionless /-command (one that needs no session, e.g. help)."""
@@ -405,11 +416,8 @@ class MinimalClient:
                                      pb.RunSessionlessCommandRequest(
                                          name=name.lstrip("/"),
                                          args=pb.CommandArgs(positional=list(args),
-                                                             raw=" ".join(args))))
-        r = response.result
-        return t.CommandResult("", r.request_id,
-                               _convert.enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
-                               r.message, r.submitted_turn)
+                                                             raw=shlex.join(args))))
+        return _convert.command_result("", response.result)
 
     # --- generic plugin channel --------------------------------------------------
 

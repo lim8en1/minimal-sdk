@@ -55,8 +55,8 @@ async def collect(agen):
 
 async def test_1_methods_connect_lazily(fake, options):
     client = MinimalClient(options)  # never entered, never connected
-    rows, more = await client.get_messages("nobody")
-    assert rows == [] and not more
+    page = await client.get_messages("nobody")
+    assert page.messages == [] and not page.has_more
     await client.close()
 
 

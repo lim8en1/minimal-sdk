@@ -381,10 +381,15 @@ async def test_get_messages_converts(fake, options):
             role=cpb.ROLE_ASSISTANT, content=[cpb.ContentBlock(text=cpb.TextBlock(text="yo"))])),
     ]
     async with MinimalClient(options) as client:
-        rows, more = await client.get_messages("s9")
+        page = await client.get_messages("s9")
+        with pytest.raises(ValueError):
+            await client.get_messages("s9", before_seq=1, after_seq=0)
+    rows = page.messages
     assert [r.seq for r in rows] == [1, 0]
     assert isinstance(rows[0].message, AssistantMessage) and rows[0].message.text == "yo"
-    assert rows[0].model == "p/m" and not more
+    assert rows[0].model == "p/m" and not page.has_more
+    assert [c.at_seq for c in page.compactions] == [1]
+    assert page.compactions[0].summary == "folded"
 
 
 async def test_plugin_call_missing_plugin(fake, options):

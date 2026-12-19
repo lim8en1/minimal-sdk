@@ -78,6 +78,17 @@ class _Loop:
                                 exc_info=True)
 
 
+def _close_quietly_if_unwinding(close: Any, unwinding: bool) -> None:
+    """Close; if an exception is already propagating, a close failure is
+    logged rather than allowed to replace it."""
+    try:
+        close()
+    except Exception:
+        if not unwinding:
+            raise
+        log.warning("minimal_sdk: closing during an exception failed", exc_info=True)
+
+
 def _run(coro: Awaitable[T]) -> T:
     return _Loop.get().run(coro)
 
@@ -124,7 +135,7 @@ class SyncSession:
     def rewind(self, target_seq: int) -> None:
         _run(self._session.rewind(target_seq))
 
-    def messages(self, **kwargs: Any) -> tuple[list[t.StoredMessage], bool]:
+    def messages(self, **kwargs: Any) -> t.MessagePage:
         return _run(self._session.messages(**kwargs))
 
     def close(self, mode: Literal["terminate", "detach"] = "terminate") -> None:
@@ -133,8 +144,8 @@ class SyncSession:
     def __enter__(self) -> SyncSession:
         return self
 
-    def __exit__(self, *exc: object) -> None:
-        self.close("terminate")
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        _close_quietly_if_unwinding(lambda: self.close("terminate"), exc is not None)
 
 
 class SyncClient:
@@ -151,8 +162,8 @@ class SyncClient:
     def __enter__(self) -> SyncClient:
         return self.connect()
 
-    def __exit__(self, *exc: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        _close_quietly_if_unwinding(self.close, exc is not None)
 
     def create_session(self, options: t.Options | None = None, **kwargs: Any) -> SyncSession:
         return SyncSession(_run(self._client.create_session(options, **kwargs)))

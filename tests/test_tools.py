@@ -104,7 +104,7 @@ def test_agent_definition_renders_and_installs(tmp_path):
     text = (tmp_path / "agents" / f"{name}.md").read_text()
     assert text.startswith("---\n")
     front, body = text[4:].split("\n---\n", 1)
-    fields = dict(line.split(": ", 1) for line in front.splitlines())
+    fields = {json.loads(k): v for k, v in (line.split(": ", 1) for line in front.splitlines())}
     assert json.loads(fields["name"]) == name
     assert json.loads(fields["hidden"]) is True
     assert json.loads(fields["tools"]) == ["ask_user", {"bash": "ask"}]

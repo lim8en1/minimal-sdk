@@ -22,6 +22,11 @@ from . import _paths
 from .tools import Toolset
 
 
+# Frontmatter keys the SDK owns: `extra` may not override them (the name must
+# equal the file stem, and the rest is what makes the preset work at all).
+RESERVED_KEYS = frozenset({"name", "hidden", "tools", "plugins", "tool_sources"})
+
+
 @dataclass
 class AgentDefinition:
     """A preset.
@@ -32,7 +37,8 @@ class AgentDefinition:
     "tools-fs"). Neither set means no built-in tools at all (fail-closed).
     `toolsets` are the SDK toolsets the preset may call (Toolset objects or
     names). `model` applies only when the preset is spawned as a subagent.
-    `extra` is merged into the frontmatter verbatim.
+    `extra` adds other frontmatter fields (e.g. {"steps": 20}); the keys the
+    SDK writes itself (name, hidden, tools, plugins, tool_sources) are refused.
     """
 
     prompt: str
@@ -62,31 +68,41 @@ class AgentDefinition:
             "plugins": list(self.plugins),
             "tool_sources": tool_sources,
         }
+        clash = RESERVED_KEYS & set(self.extra)
+        if clash:
+            raise ValueError(f"AgentDefinition.extra may not set {sorted(clash)}")
         if self.model:
             front["model"] = self.model
         front.update(self.extra)
-        # JSON is valid YAML flow style: no quoting rules to get wrong.
-        lines = [f"{key}: {json.dumps(value)}" for key, value in front.items()]
+        # JSON is valid YAML flow style, keys included: no quoting rules to get wrong.
+        lines = [f"{json.dumps(str(key))}: {json.dumps(value)}" for key, value in front.items()]
         return "---\n" + "\n".join(lines) + "\n---\n\n" + self.prompt.rstrip() + "\n"
 
     def preset_name(self) -> str:
-        digest = hashlib.sha256(self.render("sdk").encode()).hexdigest()[:12]
+        digest = hashlib.sha256(self.render("sdk").encode("utf-8")).hexdigest()[:12]
         return f"sdk-{digest}"
 
     def install(self, config_dir: str | os.PathLike[str] | None = None) -> str:
-        """Write the preset file (if absent) and return its name."""
+        """Write the preset file (if absent or damaged) and return its name."""
         name = self.preset_name()
         directory = Path(config_dir) if config_dir is not None else _paths.config_dir()
         agents = directory / "agents"
         agents.mkdir(parents=True, exist_ok=True)
         path = agents / f"{name}.md"
-        if not path.exists():
+        text = self.render(name).encode("utf-8")
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != text:  # absent, or damaged: (re)write it
             # Atomic: a concurrent reader (or writer of the same hash) never
             # sees a half-written file.
             fd, tmp = tempfile.mkstemp(dir=agents, prefix=f".{name}.", suffix=".tmp")
             try:
-                with os.fdopen(fd, "w") as handle:
-                    handle.write(self.render(name))
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
                 os.replace(tmp, path)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)

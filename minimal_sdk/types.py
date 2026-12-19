@@ -25,6 +25,7 @@ class TextBlock:
 class ThinkingBlock:
     text: str
     signature: str | None = None
+    data: str | None = None  # Anthropic redacted_thinking payload (no text, no signature)
 
 
 @dataclass
@@ -40,6 +41,7 @@ class ToolResultBlock:
     content: list[ContentBlock]
     is_error: bool = False
     summary: str | None = None
+    display: Any = None  # the tool's client-only display payload ({"kind": ...}), parsed
 
 
 ContentBlock = Union[TextBlock, ThinkingBlock, ToolUseBlock, ToolResultBlock]
@@ -86,6 +88,20 @@ class StoredMessage:
     created_at_unix_ms: int = 0
     agent_preset: str = ""
     model: str = ""
+
+
+@dataclass
+class MessagePage:
+    """One page of a stored transcript (MinimalClient.get_messages).
+
+    `messages` are descending by seq, or ascending for an after_seq fetch,
+    where `has_more` means newer rows remain. `compactions` are those that ran
+    at one of this page's seqs, ascending by at_seq.
+    """
+
+    messages: list[StoredMessage]
+    has_more: bool
+    compactions: list[Compaction] = field(default_factory=list)
 
 
 @dataclass
@@ -139,6 +155,10 @@ class ToolExecution:
     is_error: bool | None = None
     duration_ms: int = 0
     backgroundable: bool = False
+    started_at_unix_ms: int = 0
+    # Non-empty: not a model tool call but a /-command's own work, reported
+    # while the command with this request id runs; never part of the transcript.
+    command_request_id: str = ""
 
 
 @dataclass
@@ -200,6 +220,8 @@ class CommandResult:
     status: str  # "ok" | "error" | "cancelled"
     message: str = ""
     submitted_turn: bool = False
+    display: str = "status"  # "status" | "view" | "silent": where a client shows it
+    view_hint: str = ""  # display == "view": the client view to open
 
 
 @dataclass
@@ -233,6 +255,9 @@ class Compaction:
     summary: str
     skipped: bool = False
     warning: str = ""
+    at_seq: int = -1  # the last transcript seq when it ran (render after that message)
+    boundary_seq: int = -1  # the last seq the summary replaced
+    created_at_unix_ms: int = 0
 
 
 @dataclass
@@ -414,7 +439,7 @@ class Options:
 
 __all__ = [
     "TextBlock", "ThinkingBlock", "ToolUseBlock", "ToolResultBlock", "ContentBlock",
-    "Usage", "AssistantMessage", "UserMessage", "StoredMessage", "ResultMessage",
+    "Usage", "AssistantMessage", "UserMessage", "StoredMessage", "MessagePage", "ResultMessage",
     "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SubagentStarted",
     "BackgroundTask", "ErrorEvent", "Notice", "CommandResult", "TurnQueued", "TurnStarted",
     "TurnCanceled", "Compaction", "SessionRewound", "ResyncRequired", "SessionIdle",

@@ -10,11 +10,11 @@ the liveness pipe reports the server died during startup.
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import os
 import select
 import shutil
 import subprocess
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -53,15 +53,21 @@ async def _probe(target: str, timeout: float) -> bool:
         await channel.close()
 
 
+def _executable_file(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
 def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
-    candidates: list[str] = []
-    if explicit:
-        candidates.append(str(explicit))
-    env = os.environ.get("MINIMAL_SERVER_BIN")
-    if env:
-        candidates.append(env)
-    for candidate in candidates:
-        if os.access(candidate, os.X_OK):
+    """server_bin=, else $MINIMAL_SERVER_BIN, else minimal-server on PATH.
+
+    A binary named explicitly (argument or env) that is not an executable
+    file is an error, never silently replaced by another candidate.
+    """
+    for source, candidate in (("server_bin", explicit),
+                              ("$MINIMAL_SERVER_BIN", os.environ.get("MINIMAL_SERVER_BIN"))):
+        if candidate:
+            if not _executable_file(str(candidate)):
+                raise ServerUnavailable(f"{source} {str(candidate)!r} is not an executable file")
             return Path(candidate)
     on_path = shutil.which("minimal-server")
     if on_path:
@@ -73,16 +79,18 @@ def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
 
 
 def _log_tail(log: Path, start: int, limit: int = 4000) -> str:
+    """What the server logged since `start`: its FATAL lines first (they say
+    why it died), then the tail, within `limit` characters."""
     try:
         with log.open("rb") as handle:
             handle.seek(start)
             text = handle.read().decode(errors="replace")
     except OSError:
         return ""
-    lines = text.splitlines()
-    fatal = [line for line in lines if "FATAL" in line]
-    rest = [line for line in lines if "FATAL" not in line]
-    return "\n".join(fatal + rest)[-limit:]
+    fatal = "\n".join(line for line in text.splitlines() if "FATAL" in line)[-limit // 2:]
+    room = max(limit - len(fatal) - 1, 0)
+    tail = text[-room:] if room else ""
+    return (fatal + "\n" + tail).strip() if fatal else tail.strip()
 
 
 class _SpawnLock:
@@ -93,6 +101,8 @@ class _SpawnLock:
         self.fd: int | None = None
 
     def try_acquire(self) -> bool:
+        import fcntl  # POSIX only; imported here so the SDK imports everywhere
+
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -109,8 +119,7 @@ class _SpawnLock:
 
 
 def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen, int]:
-    read_end, write_end = os.pipe()
-    os.set_inheritable(write_end, True)
+    read_end, write_end = os.pipe()  # pass_fds makes the write end the child's alone
     try:
         with open(os.devnull, "rb") as devnull:
             log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -128,6 +137,9 @@ def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen, int
         raise
     finally:
         os.close(write_end)
+    # Reap it whenever it exits (no zombie, no ResourceWarning); the server
+    # outlives this process happily -- start_new_session detached it.
+    threading.Thread(target=process.wait, name="minimal-server-reaper", daemon=True).start()
     return process, read_end
 
 
