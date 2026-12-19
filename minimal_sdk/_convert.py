@@ -1,0 +1,255 @@
+"""Proto -> SDK type conversion, and AssistantMessage assembly from deltas."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from google.protobuf import json_format
+
+from . import types as t
+from ._proto.minimal.v1 import common_pb2 as cpb
+from ._proto.minimal.v1 import session_service_pb2 as pb
+
+
+def enum_name(enum_type: Any, value: int, prefix: str) -> str:
+    try:
+        name = enum_type.Name(value)
+    except ValueError:
+        return "unspecified"
+    if name.startswith(prefix):
+        name = name[len(prefix):]
+    return name.lower()
+
+
+def stop_reason(value: int) -> str:
+    return enum_name(cpb.StopReason, value, "STOP_REASON_")
+
+
+def struct_to_dict(struct: Any) -> dict[str, Any]:
+    # google.protobuf.Struct carries every number as a double.
+    return json_format.MessageToDict(struct)
+
+
+def usage(u: cpb.Usage) -> t.Usage:
+    return t.Usage(u.input_tokens, u.output_tokens, u.cache_read_input_tokens,
+                   u.cache_creation_input_tokens)
+
+
+def content_block(block: cpb.ContentBlock) -> t.ContentBlock:
+    kind = block.WhichOneof("block")
+    if kind == "text":
+        return t.TextBlock(block.text.text)
+    if kind == "thinking":
+        sig = block.thinking.signature if block.thinking.HasField("signature") else None
+        return t.ThinkingBlock(block.thinking.text, sig)
+    if kind == "tool_use":
+        return t.ToolUseBlock(block.tool_use.id, block.tool_use.name,
+                              struct_to_dict(block.tool_use.input))
+    if kind == "tool_result":
+        r = block.tool_result
+        return t.ToolResultBlock(
+            r.tool_use_id, [content_block(c) for c in r.content], r.is_error,
+            r.summary if r.HasField("summary") else None)
+    return t.TextBlock("")
+
+
+def stored_message(session_id: str, stored: pb.StoredMessage) -> t.StoredMessage:
+    content = [content_block(c) for c in stored.message.content]
+    if stored.message.role == cpb.ROLE_ASSISTANT:
+        msg: t.AssistantMessage | t.UserMessage = t.AssistantMessage(
+            session_id, content, model=stored.model)
+    else:
+        msg = t.UserMessage(session_id, content)
+    return t.StoredMessage(stored.seq, msg, stored.created_at_unix_ms,
+                           stored.agent_preset, stored.model)
+
+
+def parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+class Assembler:
+    """Rebuilds AssistantMessages from one session's StreamEvents.
+
+    Blocks are keyed by block_index; tool-input JSON fragments are
+    concatenated and parsed at content_block_stop.
+    """
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self._reset()
+
+    def _reset(self) -> None:
+        self._open = False
+        self._model = ""
+        self._blocks: dict[int, dict[str, Any]] = {}
+        self._stop: str | None = None
+        self._usage: t.Usage | None = None
+
+    def _block(self, index: int, kind: str) -> dict[str, Any]:
+        self._open = True
+        return self._blocks.setdefault(index, {"kind": kind, "text": "", "json": ""})
+
+    def feed(self, ev: cpb.StreamEvent) -> t.AssistantMessage | None:
+        kind = ev.WhichOneof("event")
+        if kind == "message_start":
+            flushed = self.flush()
+            self._open = True
+            self._model = ev.message_start.model
+            return flushed
+        if kind == "text_delta":
+            self._block(ev.text_delta.block_index, "text")["text"] += ev.text_delta.text
+        elif kind == "thinking_delta":
+            self._block(ev.thinking_delta.block_index, "thinking")["text"] += ev.thinking_delta.text
+        elif kind == "tool_use_start":
+            b = self._block(ev.tool_use_start.block_index, "tool_use")
+            b["id"], b["name"] = ev.tool_use_start.id, ev.tool_use_start.name
+        elif kind == "tool_use_input_delta":
+            self._block(ev.tool_use_input_delta.block_index, "tool_use")["json"] += (
+                ev.tool_use_input_delta.partial_json)
+        elif kind == "message_delta":
+            self._stop = stop_reason(ev.message_delta.stop_reason)
+        elif kind == "usage":
+            self._usage = usage(ev.usage.usage)
+        elif kind == "message_stop":
+            return self.flush()
+        return None
+
+    def flush(self) -> t.AssistantMessage | None:
+        """Emit whatever is open (also used when a turn ends mid-message)."""
+        if not self._open:
+            return None
+        content: list[t.ContentBlock] = []
+        for _, b in sorted(self._blocks.items()):
+            if b["kind"] == "text":
+                content.append(t.TextBlock(b["text"]))
+            elif b["kind"] == "thinking":
+                content.append(t.ThinkingBlock(b["text"]))
+            else:
+                raw = b["json"]
+                try:
+                    tool_input = json.loads(raw) if raw else {}
+                except ValueError:
+                    tool_input = {"_raw": raw}  # truncated by a cancel
+                content.append(t.ToolUseBlock(b.get("id", ""), b.get("name", ""), tool_input))
+        msg = t.AssistantMessage(self.session_id, content, self._model, self._stop, self._usage)
+        self._reset()
+        return msg
+
+
+def _stream_event_data(ev: cpb.StreamEvent) -> tuple[str, dict[str, Any]]:
+    kind = ev.WhichOneof("event") or "unknown"
+    payload = getattr(ev, kind) if kind != "unknown" else None
+    data = json_format.MessageToDict(payload, preserving_proto_field_name=True) if payload else {}
+    if kind == "message_delta":
+        data["stop_reason"] = stop_reason(ev.message_delta.stop_reason)
+    return kind, data
+
+
+def server_event(
+    ev: pb.ServerEvent, assembler: Assembler, *, partial: bool
+) -> list[t.Message]:
+    """Convert one ServerEvent to the items a session yields.
+
+    Request payloads (permission/confirmation/plugin prompts) are handled by
+    the session, not here.
+    """
+    sid = ev.session_id
+    kind = ev.WhichOneof("payload")
+    out: list[t.Message] = []
+    if kind == "stream_event":
+        if partial:
+            name, data = _stream_event_data(ev.stream_event)
+            out.append(t.StreamEvent(sid, name, data))
+        msg = assembler.feed(ev.stream_event)
+        if msg is not None:
+            out.append(msg)
+    elif kind == "tool_execution":
+        e = ev.tool_execution
+        out.append(t.ToolExecution(
+            sid, e.tool_use_id, e.tool_name, e.started, e.summary,
+            struct_to_dict(e.input) if e.HasField("input") else None,
+            e.is_error if e.HasField("is_error") else None, e.duration_ms,
+            e.backgroundable))
+    elif kind == "tool_output_delta":
+        out.append(t.ToolOutput(sid, ev.tool_output_delta.tool_use_id,
+                                ev.tool_output_delta.chunk))
+    elif kind == "command_result":
+        r = ev.command_result
+        out.append(t.CommandResult(sid, r.request_id,
+                                   enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
+                                   r.message, r.submitted_turn))
+    elif kind == "subagent_started":
+        s = ev.subagent_started
+        out.append(t.SubagentStarted(sid, s.child_session_id, s.task, s.blocking))
+    elif kind == "session_metadata":
+        m = ev.session_metadata
+        out.append(t.SessionMetadata(sid, m.name, m.agent_preset, m.model, m.permission_mode,
+                                     m.context_window_tokens, m.paused))
+    elif kind == "error":
+        e = ev.error
+        out.append(t.ErrorEvent(
+            sid, e.message, enum_name(cpb.LlmErrorCategory, e.category, "LLM_ERROR_CATEGORY_"),
+            e.http_status if e.HasField("http_status") else None, e.is_retryable))
+    elif kind == "turn_completed":
+        flushed = assembler.flush()
+        if flushed is not None:
+            out.append(flushed)
+        c = ev.turn_completed
+        out.append(t.ResultMessage(
+            sid, stop_reason(c.stop_reason), usage(c.usage), c.usage_estimated,
+            c.hit_max_turns, parse_json(c.result_json) if c.result_json else None,
+            c.result_failure or None))
+    elif kind == "background_task":
+        b = ev.background_task
+        state = pb.BackgroundTaskEvent.State.Name(b.state).lower()
+        out.append(t.BackgroundTask(sid, b.tool_use_id, b.tool_name, b.command, state))
+    elif kind == "session_rewound":
+        r = ev.session_rewound
+        out.append(t.SessionRewound(sid, r.truncated_to_seq, r.active_last_seq))
+    elif kind == "session_ended":
+        flushed = assembler.flush()
+        if flushed is not None:
+            out.append(flushed)
+        out.append(t.SessionEndedEvent(sid))
+    elif kind == "resync_required":
+        out.append(t.ResyncRequired(sid, ev.resync_required.reason))
+    elif kind == "notice":
+        out.append(t.Notice(sid, ev.notice.message))
+    elif kind == "turn_queued":
+        q = ev.turn_queued
+        out.append(t.TurnQueued(sid, q.turn_id, q.text, q.steered))
+    elif kind == "turn_canceled":
+        out.append(t.TurnCanceled(sid, ev.turn_canceled.turn_id, ev.turn_canceled.removed))
+    elif kind == "turn_started":
+        out.append(t.TurnStarted(sid, ev.turn_started.turn_id))
+    elif kind == "compaction":
+        c = ev.compaction
+        out.append(t.Compaction(sid, c.trigger, c.folded_messages, c.tokens_before,
+                                c.tokens_after, c.summary, c.skipped, c.warning))
+    elif kind == "session_idle":
+        out.append(t.SessionIdle(sid))
+    return out
+
+
+def permission_request(ev: pb.ServerEvent) -> t.PermissionRequest:
+    r = ev.permission_request
+    return t.PermissionRequest(
+        ev.session_id, r.request_id, r.tool_name, r.summary,
+        [t.GrantOffer(g.key, g.label) for g in r.grants], r.complete, r.reason,
+        r.preview, r.plugin)
+
+
+def confirmation_request(ev: pb.ServerEvent) -> t.ConfirmationRequest:
+    r = ev.confirmation_request
+    return t.ConfirmationRequest(ev.session_id, r.request_id, r.kind, r.title, r.detail,
+                                 list(r.options))
+
+
+def plugin_prompt(ev: pb.ServerEvent) -> t.PluginPrompt:
+    r = ev.plugin_prompt
+    return t.PluginPrompt(ev.session_id, r.request_id, r.kind, parse_json(r.payload_json))

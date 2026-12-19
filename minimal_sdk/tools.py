@@ -1,0 +1,387 @@
+"""Python-defined tools, served to the model through the server's sdk-tools plugin.
+
+    @tool
+    def add(a: float, b: float) -> str:
+        "Add two numbers."
+        return str(a + b)
+
+    calc = Toolset("calc", [add])
+    options = Options(toolsets=[calc], agent=AgentDefinition(prompt="...", toolsets=[calc]))
+
+The model sees `sdk__calc__add`. Tools run in THIS process: the server
+pushes each call down a subscription, the SDK runs the function, and the
+return value becomes the tool result. A preset opts into a toolset with
+`tool_sources: {sdk: [calc]}` (AgentDefinition writes one for you).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import enum
+import inspect
+import json
+import logging
+import types as pytypes
+import typing
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Literal, Union, get_args, get_origin
+
+from .errors import MinimalError, PluginRefused
+
+if TYPE_CHECKING:
+    from .client import MinimalClient
+
+log = logging.getLogger("minimal_sdk")
+
+PLUGIN = "sdk-tools"
+PROTOCOL = 1
+READY_TIMEOUT = 10.0
+REFUSAL_RETRY = 3.0  # a restarted client may race its own previous connection
+RECONNECT_BACKOFF = (0.25, 0.5, 1.0, 2.0, 5.0)
+
+
+@dataclass
+class ToolResult:
+    """What a tool may return instead of a plain value.
+
+    `content` is text for the model (anything else is JSON-encoded);
+    `display` is an optional client-only payload ({"kind": ..., ...}).
+    """
+
+    content: Any = ""
+    is_error: bool = False
+    display: dict[str, Any] | None = None
+
+
+@dataclass
+class ToolCall:
+    """Context for a tool that wants it: declare a parameter annotated `ToolCall`."""
+
+    call_id: str
+    session_id: str
+    tool_use_id: str
+    toolset: str
+    tool: str
+
+
+@dataclass
+class SdkTool:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: Callable[..., Any]
+    # True: handler(args_dict); False: handler(**args)
+    takes_dict: bool = False
+    context_param: str | None = None
+
+    def wire(self) -> dict[str, Any]:
+        return {"name": self.name, "description": self.description,
+                "input_schema": self.input_schema}
+
+
+def tool(
+    fn: Callable[..., Any] | None = None, *, name: str | None = None,
+    description: str | None = None, input_schema: dict[str, Any] | None = None,
+) -> Any:
+    """Make a function a tool. Usable bare (`@tool`) or with arguments.
+
+    The schema comes from the signature's type hints unless `input_schema` is
+    given, and the function is called with the arguments as keywords. With an
+    explicit `input_schema` it is called with one dict instead. The
+    description defaults to the docstring. `Annotated[T, "text"]` describes a
+    parameter. A parameter annotated `ToolCall` receives the call's context.
+    """
+
+    def wrap(func: Callable[..., Any]) -> SdkTool:
+        hints = typing.get_type_hints(func, include_extras=True)
+        context_param = next((p for p, h in hints.items() if h is ToolCall), None)
+        if input_schema is not None:
+            schema, takes_dict = dict(input_schema), True
+            schema.setdefault("type", "object")
+        else:
+            schema, takes_dict = schema_from_signature(func, hints, skip=context_param), False
+        doc = inspect.getdoc(func) or ""
+        return SdkTool(name or func.__name__, description or doc, schema, func, takes_dict,
+                       context_param)
+
+    return wrap(fn) if fn is not None else wrap
+
+
+@dataclass
+class Toolset:
+    name: str
+    tools: list[SdkTool] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.tools = [t if isinstance(t, SdkTool) else tool(t) for t in self.tools]
+        names = [t.name for t in self.tools]
+        if len(set(names)) != len(names):
+            raise ValueError(f"toolset {self.name!r} has duplicate tool names")
+
+    def wire(self) -> dict[str, Any]:
+        return {"name": self.name, "tools": [t.wire() for t in self.tools]}
+
+    def find(self, name: str) -> SdkTool | None:
+        return next((t for t in self.tools if t.name == name), None)
+
+
+# --- JSON schema from type hints -------------------------------------------------------
+
+
+def _type_schema(hint: Any) -> dict[str, Any]:
+    origin = get_origin(hint)
+    if origin is typing.Annotated:
+        base, *meta = get_args(hint)
+        schema = _type_schema(base)
+        text = next((m for m in meta if isinstance(m, str)), None)
+        if text:
+            schema["description"] = text
+        return schema
+    if origin in (Union, pytypes.UnionType):
+        options = [a for a in get_args(hint) if a is not type(None)]
+        if len(options) == 1:
+            return _type_schema(options[0])
+        return {"anyOf": [_type_schema(a) for a in options]}
+    if origin is Literal:
+        values = list(get_args(hint))
+        return {"enum": values}
+    if origin in (list, tuple, set, frozenset):
+        args = get_args(hint)
+        schema: dict[str, Any] = {"type": "array"}
+        if args and args[0] is not Ellipsis:
+            schema["items"] = _type_schema(args[0])
+        return schema
+    if origin is dict or hint is dict:
+        return {"type": "object"}
+    if hint is str:
+        return {"type": "string"}
+    if hint is bool:
+        return {"type": "boolean"}
+    if hint is int:
+        return {"type": "integer"}
+    if hint is float:
+        return {"type": "number"}
+    if isinstance(hint, type) and issubclass(hint, enum.Enum):
+        return {"enum": [m.value for m in hint]}
+    if dataclasses.is_dataclass(hint) and isinstance(hint, type):
+        return _object_schema(
+            [(f.name, f.type if not isinstance(f.type, str) else typing.get_type_hints(hint)[f.name],
+              f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING)
+             for f in dataclasses.fields(hint)])
+    if typing.is_typeddict(hint):
+        th = typing.get_type_hints(hint, include_extras=True)
+        required = getattr(hint, "__required_keys__", set(th))
+        return _object_schema([(k, v, k in required) for k, v in th.items()])
+    return {}  # Any / unknown: unconstrained
+
+
+def _object_schema(fields: list[tuple[str, Any, bool]]) -> dict[str, Any]:
+    properties = {name: _type_schema(hint) for name, hint, _ in fields}
+    required = [name for name, hint, req in fields if req and not _optional(hint)]
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _optional(hint: Any) -> bool:
+    if get_origin(hint) is typing.Annotated:
+        hint = get_args(hint)[0]
+    return get_origin(hint) in (Union, pytypes.UnionType) and type(None) in get_args(hint)
+
+
+def schema_from_signature(func: Callable[..., Any], hints: dict[str, Any],
+                          skip: str | None = None) -> dict[str, Any]:
+    fields = []
+    for param in inspect.signature(func).parameters.values():
+        if param.name == skip or param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        hint = hints.get(param.name, Any)
+        fields.append((param.name, hint, param.default is inspect.Parameter.empty))
+    return _object_schema(fields)
+
+
+# --- the tool host ------------------------------------------------------------------------
+
+
+def _to_result(value: Any) -> ToolResult:
+    if isinstance(value, ToolResult):
+        return value
+    return ToolResult(content=value)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if content is None:
+        return ""
+    return json.dumps(content, default=str)
+
+
+class ToolHost:
+    """Serves toolsets for one client: subscribes, runs calls, answers, binds sessions.
+
+    Started by MinimalClient when Options.toolsets is set. Reconnects (and
+    rebinds its sessions) if the subscription drops, e.g. a server restart.
+    """
+
+    def __init__(self, client: MinimalClient, toolsets: list[Toolset]) -> None:
+        self._client = client
+        self._toolsets = {ts.name: ts for ts in toolsets}
+        if len(self._toolsets) != len(toolsets):
+            raise ValueError("duplicate toolset names")
+        self.token: str | None = None
+        self._ready = asyncio.Event()
+        self._failure: BaseException | None = None
+        self._loop_task: asyncio.Task[None] | None = None
+        self._calls: dict[str, asyncio.Task[None]] = {}
+        self._bound: set[str] = set()
+        self._closing = False
+
+    @property
+    def toolsets(self) -> list[Toolset]:
+        return list(self._toolsets.values())
+
+    async def start(self) -> None:
+        await self._client.plugin_call(PLUGIN, "hello")  # PluginMissing when not loaded
+        self._loop_task = asyncio.create_task(self._run(), name="minimal-tool-host")
+        ready = asyncio.create_task(self._ready.wait())
+        done, _ = await asyncio.wait({ready, self._loop_task}, timeout=READY_TIMEOUT,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if ready not in done:
+            ready.cancel()
+            await self.close()
+            if self._failure is not None:
+                raise self._failure
+            raise MinimalError("the sdk-tools subscription never became ready")
+
+    async def close(self) -> None:
+        self._closing = True
+        for task in list(self._calls.values()):
+            task.cancel()
+        if self._loop_task is not None:
+            self._loop_task.cancel()
+            try:
+                await self._loop_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            self._loop_task = None
+
+    async def bind(self, session_id: str) -> None:
+        self._bound.add(session_id)
+        if self.token is not None:
+            await self._client.plugin_call(PLUGIN, "bind",
+                                           {"token": self.token, "session_id": session_id})
+
+    async def unbind(self, session_id: str) -> None:
+        self._bound.discard(session_id)
+        if self.token is not None:
+            try:
+                await self._client.plugin_call(PLUGIN, "unbind",
+                                               {"token": self.token, "session_id": session_id})
+            except MinimalError:
+                pass
+
+    async def _run(self) -> None:
+        payload = {"protocol": PROTOCOL, "toolsets": [ts.wire() for ts in self.toolsets]}
+        attempt = 0
+        refused_since: float | None = None
+        loop = asyncio.get_running_loop()
+        while not self._closing:
+            try:
+                async for message in self._client.plugin_subscribe(PLUGIN, "serve", payload):
+                    attempt = 0
+                    refused_since = None
+                    await self._on_message(message)
+            except PluginRefused as error:
+                # Usually our own previous connection, not yet noticed as gone.
+                now = loop.time()
+                refused_since = refused_since or now
+                if now - refused_since > REFUSAL_RETRY:
+                    self._failure = error
+                    if not self._ready.is_set():
+                        return
+                    log.error("minimal_sdk: sdk-tools refused the toolsets: %s", error)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 -- reconnect on transport errors
+                if not self._ready.is_set():
+                    self._failure = error
+                    return
+                log.warning("minimal_sdk: sdk-tools subscription failed: %s", error)
+            if self._closing:
+                return
+            self.token = None
+            delay = RECONNECT_BACKOFF[min(attempt, len(RECONNECT_BACKOFF) - 1)]
+            attempt += 1
+            await asyncio.sleep(delay)
+
+    async def _on_message(self, message: Any) -> None:
+        if not isinstance(message, dict):
+            return
+        kind = message.get("type")
+        if kind == "ready":
+            self.token = message["token"]
+            for session_id in list(self._bound):  # after a reconnect
+                try:
+                    await self._client.plugin_call(PLUGIN, "bind",
+                                                   {"token": self.token, "session_id": session_id})
+                except MinimalError as error:
+                    log.warning("minimal_sdk: rebinding %s failed: %s", session_id, error)
+            self._ready.set()
+        elif kind == "call":
+            call_id = message["call_id"]
+            task = asyncio.create_task(self._serve_call(message), name=f"minimal-tool-{call_id}")
+            self._calls[call_id] = task
+            task.add_done_callback(lambda _t, c=call_id: self._calls.pop(c, None))
+        elif kind == "cancel":
+            task = self._calls.get(message.get("call_id", ""))
+            if task is not None:
+                task.cancel()
+
+    async def _serve_call(self, message: dict[str, Any]) -> None:
+        token = self.token
+        call_id = message["call_id"]
+        toolset = self._toolsets.get(message.get("toolset", ""))
+        sdk_tool = toolset.find(message.get("tool", "")) if toolset else None
+        if sdk_tool is None:
+            result = ToolResult(f"unknown tool {message.get('toolset')}.{message.get('tool')}",
+                                is_error=True)
+        else:
+            try:
+                result = _to_result(await self._invoke(sdk_tool, message))
+            except asyncio.CancelledError:
+                return  # the server stopped waiting; no answer is expected
+            except Exception as error:  # noqa: BLE001 -- user code
+                log.exception("minimal_sdk: tool %s raised", sdk_tool.name)
+                result = ToolResult(f"{type(error).__name__}: {error}", is_error=True)
+        answer: dict[str, Any] = {"token": token, "call_id": call_id,
+                                  "content": _content_text(result.content),
+                                  "is_error": result.is_error}
+        if result.display is not None:
+            answer["display"] = result.display
+        try:
+            await self._client.plugin_call(PLUGIN, "result", answer)
+        except MinimalError as error:
+            # The call already finished server-side (timed out or cancelled).
+            log.info("minimal_sdk: result for %s not delivered: %s", call_id, error)
+
+    async def _invoke(self, sdk_tool: SdkTool, message: dict[str, Any]) -> Any:
+        args = message.get("input") or {}
+        if sdk_tool.takes_dict:
+            call_args: tuple[Any, ...] = (args,)
+            kwargs: dict[str, Any] = {}
+        else:
+            call_args, kwargs = (), dict(args)
+        if sdk_tool.context_param is not None:
+            kwargs[sdk_tool.context_param] = ToolCall(
+                message["call_id"], message.get("session_id", ""),
+                message.get("tool_use_id", ""), message.get("toolset", ""), sdk_tool.name)
+        handler = sdk_tool.handler
+        if inspect.iscoroutinefunction(handler):
+            return await handler(*call_args, **kwargs)
+        result = await asyncio.to_thread(handler, *call_args, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result

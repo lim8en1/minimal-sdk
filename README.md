@@ -1,0 +1,138 @@
+# minimal-sdk
+
+A Python SDK for the [minimal](https://github.com/lim8en1/minimal) agent harness. You can use it to:
+
+- drive sessions from Python: send prompts, stream replies, answer permission
+  prompts, resume and fork sessions;
+- give the model tools written in Python, which run in your process.
+
+```python
+import asyncio
+from minimal_sdk import query, AssistantMessage
+
+async def main():
+    async for message in query("What's in this repository?"):
+        if isinstance(message, AssistantMessage):
+            print(message.text)
+
+asyncio.run(main())
+```
+
+The SDK talks to the local minimal server over gRPC, the same protocol the
+`minimal` TUI and `minimal -p` use. If no server is running, the SDK starts one.
+It finds the binary in this order: `server_bin=`, then `$MINIMAL_SERVER_BIN`,
+then `minimal-server` on `PATH`.
+
+## Sessions
+
+```python
+from minimal_sdk import MinimalClient, Options, PermissionAllow, PermissionDeny
+
+async def can_use_tool(request):          # every "ask" permission lands here
+    if request.tool_name == "bash" and "rm " in request.summary:
+        return PermissionDeny("don't delete things", stop_turn=True)
+    return PermissionAllow()
+
+options = Options(agent="build", cwd="/path/to/project", can_use_tool=can_use_tool)
+
+async with MinimalClient(options) as client:
+    async with await client.create_session() as session:   # exiting terminates it
+        await session.query("Run the tests and fix what fails")
+        async for message in session.receive_response():
+            print(message)
+        await session.query("Now summarize the change")
+        async for message in session.receive_response():
+            print(message)
+```
+
+- **`receive_response()`** yields items up to the turn's `ResultMessage`. If
+  the turn started subagents or background work, it keeps reading until the
+  session is idle, as `minimal -p` does.
+- **Item types.** Items are `AssistantMessage` (assembled from the stream),
+  `ResultMessage`, and events such as `ToolExecution`, `SubagentStarted`,
+  `ErrorEvent`, `Compaction` and `SessionIdle`. With
+  `include_partial_messages=True` you also get the raw `StreamEvent` deltas.
+- **Subagents.** Subagent children are attached automatically, as the
+  protocol requires. Their output arrives in the same iterator, tagged with
+  the child's `session_id`. Set `include_subagent_messages=False` to hide it.
+- **Permissions.** Without `can_use_tool`, sessions run in `allow_only` mode:
+  every "ask" becomes a deny, because no human is attached. You can also set
+  `permission_mode="bypass"`.
+- **Other session controls:** `session.interrupt()`, `set_paused()`,
+  `rewind(seq)`, `command("compact")`, `messages()` (the stored transcript).
+- **Client calls:** `client.resume(id)`, `client.fork(id, model=...)`,
+  `client.list_sessions()`, `list_models()`, `list_agents()`, and
+  `plugin_call()` / `plugin_subscribe()` for any server plugin's endpoint.
+
+### Blocking API
+
+```python
+from minimal_sdk import SyncClient, query_sync
+
+for message in query_sync("hello"):
+    print(message)
+
+with SyncClient() as client, client.create_session() as session:
+    for message in session.run("hello"):
+        print(message)
+```
+
+## Python tools
+
+```python
+from minimal_sdk import AgentDefinition, Options, Toolset, query, tool
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Fetch an order from our database."""
+    return db.orders.get(order_id).to_json()
+
+orders = Toolset("orders", [lookup_order])
+agent = AgentDefinition(prompt="You answer questions about orders.", toolsets=[orders])
+
+async for message in query("Where is order 1234?", Options(agent=agent)):
+    ...
+```
+
+The model sees the tool as `sdk__orders__lookup_order`.
+
+- **Schema.** The input schema comes from the type hints: `str`, `int`,
+  `float`, `bool`, `list[...]`, `Literal`, `Enum`, `TypedDict`, dataclasses,
+  `Optional`, and `Annotated[T, "description"]`. The description comes from
+  the docstring. To set the schema yourself, pass
+  `@tool(input_schema={...})`; the function then receives one dict.
+- **Function types.** Tools may be sync (run in a thread) or async.
+- **Return values.** A tool returns text, any JSON-able value, or
+  `ToolResult(content, is_error=..., display=...)`. An exception becomes an
+  error result.
+- **Context.** A parameter annotated `ToolCall` receives the call's context.
+- **Cancellation.** If the turn is cancelled, the server tells the SDK, which
+  cancels the tool's task.
+
+**How it works.** The server's bundled `sdk-tools` plugin publishes each
+toolset as tool source `sdk`. The plugin pushes each call to this process,
+and the SDK sends back the answer. Every session the client opens is bound to
+it, subagent children included, so that session's calls run here, even when
+other programs serve a toolset of the same name.
+
+**Using a toolset from your own preset.** An `AgentDefinition` is written as
+a preset file named after a hash of its content (`sdk-<hash>.md`, hidden) in
+minimal's config dir. If you would rather use a hand-written preset, give it
+`tool_sources: {sdk: [orders]}` and pass `Options(agent="mypreset",
+toolsets=[orders])`. TUI sessions can use those tools too, while a program is
+serving them.
+
+## Development
+
+```sh
+uv sync
+uv run pytest                                        # unit tests (fake server)
+MINIMAL_BUILD=<minimal>/build uv run pytest         # + integration, real server
+scripts/sync_proto.sh <minimal>                         # re-vendor the protos
+```
+
+- **Protos.** The protos in `proto/` are copied from minimal. The revision they
+  came from is in `minimal_sdk/_proto/SOURCE`.
+- **Version checks.** The C++ client checks the server's `abi_tag`. A Python
+  client can't reproduce that tag, so compatibility depends on keeping the
+  vendored protos in step with the server.

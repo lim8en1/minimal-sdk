@@ -1,0 +1,252 @@
+"""A scripted fake SessionService for unit tests.
+
+Runs a grpc.aio server on a unix socket in its own thread and event loop (so
+sync-facade tests, which block the calling thread, work too). Each OpenSession
+stream is driven by a script -- `async def script(stream)` -- registered per
+session id; the default script echoes every chat turn as a text reply.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import tempfile
+import threading
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import grpc
+
+from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
+from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
+from minimal_sdk._proto.minimal.v1 import session_service_pb2_grpc as pb_grpc
+
+Script = Callable[["FakeStream"], Awaitable[None]]
+
+
+def text_reply(text: str, stop: int = cpb.STOP_REASON_END_TURN) -> list[dict[str, Any]]:
+    """The stream events of one provider response carrying `text`."""
+    se = cpb.StreamEvent
+    return [
+        {"stream_event": se(message_start=cpb.MessageStartEvent(id="m1", model="fake/m"))},
+        {"stream_event": se(text_delta=cpb.TextDeltaEvent(block_index=0, text=text[:3]))},
+        {"stream_event": se(text_delta=cpb.TextDeltaEvent(block_index=0, text=text[3:]))},
+        {"stream_event": se(content_block_stop=cpb.ContentBlockStopEvent(block_index=0))},
+        {"stream_event": se(message_delta=cpb.MessageDeltaEvent(stop_reason=stop))},
+        {"stream_event": se(usage=cpb.UsageEvent(usage=cpb.Usage(input_tokens=3,
+                                                                  output_tokens=2)))},
+        {"stream_event": se(message_stop=cpb.MessageStopEvent())},
+    ]
+
+
+def turn_completed(stop: int = cpb.STOP_REASON_END_TURN, **kw: Any) -> dict[str, Any]:
+    return {"turn_completed": pb.TurnCompletedEvent(stop_reason=stop,
+                                                    usage=cpb.Usage(input_tokens=3,
+                                                                    output_tokens=2), **kw)}
+
+
+class FakeStream:
+    def __init__(self, service: FakeService, context: Any, first: pb.ClientEvent) -> None:
+        self.service = service
+        self.context = context
+        self.first = first
+        self.session_id = first.session_id
+        self.received: list[pb.ClientEvent] = [first]
+
+    async def recv(self) -> pb.ClientEvent | None:
+        event = await self.context.read()
+        if event is grpc.aio.EOF:
+            return None
+        self.received.append(event)
+        self.service.client_events.append(event)
+        return event
+
+    async def recv_kind(self, kind: str) -> pb.ClientEvent:
+        while True:
+            event = await self.recv()
+            assert event is not None, f"stream ended while waiting for {kind}"
+            if event.WhichOneof("payload") == kind:
+                return event
+
+    async def send(self, session_id: str | None = None, **payload: Any) -> None:
+        await self.context.write(pb.ServerEvent(session_id=session_id or self.session_id,
+                                                **payload))
+
+    async def send_all(self, events: list[dict[str, Any]]) -> None:
+        for event in events:
+            await self.send(**event)
+
+    async def drain(self) -> None:
+        """Read until the client half-closes."""
+        while await self.recv() is not None:
+            pass
+
+
+async def echo_script(stream: FakeStream) -> None:
+    while True:
+        event = await stream.recv()
+        if event is None:
+            return
+        kind = event.WhichOneof("payload")
+        if kind == "chat_turn":
+            await stream.send_all(text_reply("echo: " + event.chat_turn.text))
+            await stream.send(**turn_completed())
+        elif kind == "end_session":
+            if event.end_session.mode == pb.EndSession.TERMINATE:
+                await stream.send(session_ended=pb.SessionEndedEvent())
+            return
+
+
+class FakeService(pb_grpc.SessionServiceServicer):
+    def __init__(self) -> None:
+        self.scripts: dict[str, Script] = {}
+        self.default_script: Script = echo_script
+        self.create_requests: list[pb.CreateSessionRequest] = []
+        self.client_events: list[pb.ClientEvent] = []
+        self.streams: list[FakeStream] = []
+        self.pings = 0
+        self.plugin_calls: list[pb.PluginCallRequest] = []
+        self.plugin_handler: Callable[[pb.PluginCallRequest], str] | None = None
+        # A scripted sdk-tools plugin: subscribers to "serve", calls by method.
+        self.sdk_tools = FakeSdkTools()
+        self.stored: dict[str, list[pb.StoredMessage]] = {}
+        self._next = 0
+
+    def ends(self, session_id: str) -> list[int]:
+        """EndSession modes the client sent for a session."""
+        return [e.end_session.mode for e in self.client_events
+                if e.session_id == session_id and e.WhichOneof("payload") == "end_session"]
+
+    async def CreateSession(self, request: pb.CreateSessionRequest, context: Any) -> Any:
+        self.create_requests.append(request)
+        if request.session_id:
+            sid = request.session_id
+        else:
+            self._next += 1
+            sid = f"s{self._next}"
+        return pb.CreateSessionResponse(session=pb.SessionSummary(
+            session_id=sid, name=request.name, agent_preset=request.agent_preset or "main",
+            project_root=request.project_root, model=request.model, is_live=True))
+
+    async def ForkSession(self, request: pb.ForkSessionRequest, context: Any) -> Any:
+        self._next += 1
+        return pb.ForkSessionResponse(session=pb.SessionSummary(
+            session_id=f"s{self._next}", forked_from_session_id=request.source_session_id))
+
+    async def OpenSession(self, request_iterator: Any, context: Any) -> None:
+        first = await context.read()
+        if first is grpc.aio.EOF:
+            return
+        self.client_events.append(first)
+        stream = FakeStream(self, context, first)
+        self.streams.append(stream)
+        script = self.scripts.get(first.session_id, self.default_script)
+        await script(stream)
+
+    async def PluginSubscribe(self, request: pb.PluginCallRequest, context: Any) -> Any:
+        tools = self.sdk_tools
+        if request.plugin_name != "sdk-tools" or not tools.enabled or request.method != "serve":
+            await context.abort(grpc.StatusCode.NOT_FOUND, "no such subscription")
+        if tools.refuse_serve:
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, tools.refuse_serve)
+        tools.serves.append(json.loads(request.json_payload))
+        queue: asyncio.Queue = asyncio.Queue()
+        tools.queues.append(queue)
+        token = f"tok{len(tools.queues)}"
+        yield pb.PluginCallResponse(payload=json.dumps({"type": "ready", "token": token,
+                                                        "protocol": 1}))
+        while True:
+            message = await queue.get()
+            if message is None:
+                return
+            yield pb.PluginCallResponse(payload=json.dumps(message))
+
+    async def GetServerInfo(self, request: Any, context: Any) -> Any:
+        return pb.ServerInfo(version="test", abi_tag="fake", pid=1)
+
+    async def Ping(self, request: Any, context: Any) -> Any:
+        self.pings += 1
+        return pb.PingResponse()
+
+    async def GetMessages(self, request: pb.GetMessagesRequest, context: Any) -> Any:
+        rows = self.stored.get(request.session_id, [])
+        return pb.GetMessagesResponse(messages=list(reversed(rows)), has_more=False)
+
+    async def PluginCall(self, request: pb.PluginCallRequest, context: Any) -> Any:
+        self.plugin_calls.append(request)
+        if request.plugin_name == "sdk-tools" and self.sdk_tools.enabled:
+            return pb.PluginCallResponse(payload=await self.sdk_tools.call(request, context))
+        if self.plugin_handler is None:
+            await context.abort(grpc.StatusCode.NOT_FOUND, f"no plugin {request.plugin_name}")
+        return pb.PluginCallResponse(payload=self.plugin_handler(request))
+
+
+class FakeSdkTools:
+    """Stands in for the server's sdk-tools plugin (see minimal's plugins/server/sdk-tools)."""
+
+    def __init__(self) -> None:
+        self.enabled = False
+        self.serves: list[dict] = []          # serve payloads, in order
+        self.queues: list[asyncio.Queue] = []  # one push queue per subscription
+        self.results: dict[str, dict] = {}     # call_id -> result payload
+        self.binds: list[tuple[str, str]] = []  # (token, session_id)
+        self.result_event: asyncio.Event | None = None
+        self.refuse_serve: str | None = None
+
+    async def call(self, request: pb.PluginCallRequest, context: Any) -> str:
+        payload = json.loads(request.json_payload or "{}")
+        if request.method == "hello":
+            return json.dumps({"plugin": "sdk-tools", "protocol": 1})
+        if request.method == "result":
+            self.results[payload["call_id"]] = payload
+            if self.result_event is not None:
+                self.result_event.set()
+            return "{}"
+        if request.method == "bind":
+            self.binds.append((payload["token"], payload["session_id"]))
+            return "{}"
+        await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "no such call")
+        return ""
+
+    async def push(self, message: dict, index: int = -1) -> None:
+        await self.queues[index].put(message)
+
+    async def wait_result(self, call_id: str, timeout: float = 5.0) -> dict:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while call_id not in self.results:
+            if asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError(call_id)
+            await asyncio.sleep(0.01)
+        return self.results[call_id]
+
+
+class FakeServer:
+    """The FakeService on a temp unix socket, served from a background thread."""
+
+    def __init__(self) -> None:
+        self.service = FakeService()
+        # macOS caps unix socket paths at 104 bytes; pytest's tmp_path is too long.
+        self.dir = tempfile.mkdtemp(prefix="msdk-", dir="/tmp")
+        self.socket = f"{self.dir}/s.sock"
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self._server: grpc.aio.Server | None = None
+
+    def start(self) -> FakeServer:
+        self.thread.start()
+        asyncio.run_coroutine_threadsafe(self._start(), self.loop).result(10)
+        return self
+
+    async def _start(self) -> None:
+        self._server = grpc.aio.server()
+        pb_grpc.add_SessionServiceServicer_to_server(self.service, self._server)
+        self._server.add_insecure_port(f"unix://{self.socket}")
+        await self._server.start()
+
+    def stop(self) -> None:
+        if self._server is not None:
+            asyncio.run_coroutine_threadsafe(self._server.stop(0.5), self.loop).result(10)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(5)
+        shutil.rmtree(self.dir, ignore_errors=True)

@@ -1,0 +1,218 @@
+syntax = "proto3";
+
+package minimal.v1;
+
+import "google/protobuf/struct.proto";
+
+// Mirrors server/llm/message.hpp's ContentBlock variant. Wire representation
+// of a conversation message — used both for live streaming (reassembled
+// client-side from StreamEvents) and for scrollback backfill (GetMessages).
+
+message TextBlock {
+  string text = 1;
+}
+
+message ThinkingBlock {
+  string text = 1;
+  // Populated by provider-anthropic (signature_delta); required to replay a
+  // thinking block to the API. Clients render only `text`.
+  optional string signature = 2;
+  // Anthropic's redacted_thinking payload, replayed verbatim; carries no
+  // text and no signature.
+  optional string data = 3;
+}
+
+message ToolUseBlock {
+  string id = 1;
+  string name = 2;
+  google.protobuf.Struct input = 3;
+}
+
+message ToolResultBlock {
+  string tool_use_id = 1;
+  repeated ContentBlock content = 2;
+  bool is_error = 3;
+  // Optional client-only display payload, JSON text: {"kind": "<kind>", ...}.
+  // Never shown to the model. A string, not a Struct: core transports it
+  // uninterpreted, and Struct would turn every number into a double.
+  optional string display_json = 4;
+  // Optional client-only one-line description of the CALL (Tool::Summary:
+  // "$ make test", "grep TODO in src"), set for every result -- a denied or
+  // failed one included, which has no display payload to say what was run.
+  // Never shown to the model.
+  optional string summary = 5;
+}
+
+message ContentBlock {
+  oneof block {
+    TextBlock text = 1;
+    ThinkingBlock thinking = 2;
+    ToolUseBlock tool_use = 3;
+    ToolResultBlock tool_result = 4;
+  }
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_USER = 1;
+  ROLE_ASSISTANT = 2;
+}
+
+message Message {
+  Role role = 1;
+  repeated ContentBlock content = 2;
+}
+
+enum StopReason {
+  STOP_REASON_UNSPECIFIED = 0;
+  STOP_REASON_END_TURN = 1;
+  STOP_REASON_TOOL_USE = 2;
+  STOP_REASON_MAX_TOKENS = 3;
+  STOP_REASON_STOP_SEQUENCE = 4;
+  STOP_REASON_CONTENT_FILTER = 5;
+  STOP_REASON_REFUSAL = 6;
+  // Cancellation is an expected outcome, not an error: the provider catches its
+  // own aborted transfer and returns a partial response carrying this reason
+  // (see llm/chat.hpp). It needs a wire counterpart because the headless client
+  // derives its exit code from stop_reason -- without one, a cancelled run is
+  // indistinguishable from a malformed one.
+  STOP_REASON_CANCELLED = 7;
+  // The user paused the session (SetPausedEvent): the turn ended at the
+  // tool-call-return boundary -- the in-flight round ran to completion and
+  // its results are persisted -- and no further provider call was made. Not
+  // an error and not a cancellation: the session is suspended, and resume
+  // (an explicit /resume or the next user turn) continues from the paired
+  // transcript. Distinct from CANCELLED so the headless exit code and the
+  // core.stop hook can tell "suspended, will continue" from "halted".
+  STOP_REASON_PAUSED = 8;
+  // The turn's prompt was vetoed before anything ran or was persisted (a
+  // core.user_prompt_submit hook or a plugin turn gate, e.g. a node preset's
+  // input contract); an ErrorEvent carrying the reason precedes it.
+  STOP_REASON_REJECTED = 9;
+}
+
+message Usage {
+  int32 input_tokens = 1;
+  int32 output_tokens = 2;
+  int32 cache_read_input_tokens = 3;
+  int32 cache_creation_input_tokens = 4;
+}
+
+// --- Streaming events (mirrors server/llm/stream_event.hpp's StreamEvent variant) ---
+// Modeled at Anthropic's event granularity (see ARCHITECTURE.md) so the OpenAI
+// provider's chunk-reassembly work stays server-side; the wire shape never changes
+// when a second provider is added.
+
+message MessageStartEvent {
+  string id = 1;
+  string model = 2;
+}
+
+message TextDeltaEvent {
+  int32 block_index = 1;
+  string text = 2;
+}
+
+message ToolUseStartEvent {
+  int32 block_index = 1;
+  string id = 2;
+  string name = 3;
+}
+
+message ToolUseInputDeltaEvent {
+  int32 block_index = 1;
+  string partial_json = 2; // raw fragment; client concatenates and parses at ContentBlockStop
+}
+
+message ThinkingDeltaEvent {
+  int32 block_index = 1;
+  string text = 2;
+}
+
+message ContentBlockStopEvent {
+  int32 block_index = 1;
+}
+
+message MessageDeltaEvent {
+  StopReason stop_reason = 1;
+}
+
+message UsageEvent {
+  Usage usage = 1;
+}
+
+message MessageStopEvent {}
+
+message StreamEvent {
+  oneof event {
+    MessageStartEvent message_start = 1;
+    TextDeltaEvent text_delta = 2;
+    ToolUseStartEvent tool_use_start = 3;
+    ToolUseInputDeltaEvent tool_use_input_delta = 4;
+    ThinkingDeltaEvent thinking_delta = 5;
+    ContentBlockStopEvent content_block_stop = 6;
+    MessageDeltaEvent message_delta = 7;
+    UsageEvent usage = 8;
+    MessageStopEvent message_stop = 9;
+  }
+}
+
+// --- Tool execution (mirrors server/tools/) ---
+
+// Non-gated status push so the client can show "Reading foo.cpp..." live, distinct
+// from PermissionRequest (which blocks and requires a decision). Also feeds the
+// cross-session running-tools panel, which is why it carries a human-readable
+// summary and a start timestamp rather than only the raw input JSON.
+message ToolExecutionEvent {
+  string tool_use_id = 1;
+  string tool_name = 2;
+  google.protobuf.Struct input = 3;
+  bool started = 4;       // true = started, false = finished
+  optional bool is_error = 5; // set only when started == false
+  string summary = 6;         // one-line description, mirrors PermissionRequest.summary
+  int64 started_at_unix_ms = 7;
+  // Wall time the call took; set only when started == false (mirrors is_error).
+  // The client could derive this from started_at_unix_ms on the finish event
+  // (both events echo it), but the server already measured it on a steady
+  // clock -- sending it is one field, not a second, drift-prone stopwatch.
+  int64 duration_ms = 8;
+  // Set only when started == true: the call honours BackgroundToolCalls
+  // (alt+b) -- it can move to the background mid-run, its result injected
+  // later like a detached task's.
+  bool backgroundable = 9;
+  // Non-empty: this row is a /-command's own work (a commands-md source
+  // script), reported while that command runs -- the CommandInvocation's
+  // request_id. Not a tool call and not turn content: never persisted, so a
+  // client keeps it apart from the turn's rows and drops it by the command's
+  // CommandResult. Empty for every model tool call.
+  string command_request_id = 10;
+}
+
+// Live tool output (currently bash stdout/stderr), produced via
+// ToolContext::emit_output. Deliberately LOSSY: the server coalesces on a timer
+// and sends only the tail that fits the client's ring buffer, so a command
+// emitting tens of MB neither floods the stream nor competes with turn traffic.
+// The authoritative record remains the capped ToolResultBlock persisted to SQLite.
+message ToolOutputDeltaEvent {
+  string tool_use_id = 1;
+  string chunk = 2;
+}
+
+// --- Errors (mirrors server/llm/provider.hpp's LlmError) ---
+
+enum LlmErrorCategory {
+  LLM_ERROR_CATEGORY_UNSPECIFIED = 0;
+  LLM_ERROR_CATEGORY_TRANSPORT = 1;
+  LLM_ERROR_CATEGORY_RATE_LIMIT = 2;
+  LLM_ERROR_CATEGORY_SERVER_ERROR = 3;
+  LLM_ERROR_CATEGORY_AUTH_ERROR = 4;
+  LLM_ERROR_CATEGORY_REQUEST_ERROR = 5;
+  LLM_ERROR_CATEGORY_PARSE_ERROR = 6;
+}
+
+message ErrorEvent {
+  LlmErrorCategory category = 1;
+  string message = 2;
+  optional int32 http_status = 3;
+  bool is_retryable = 4;
+}

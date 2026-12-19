@@ -1,0 +1,415 @@
+"""Public types: messages, events, callbacks and options.
+
+Everything a session yields is a `Message` -- an assembled `AssistantMessage`,
+a per-turn `ResultMessage`, or one of the event dataclasses below. Every
+item carries `session_id`, because a session's iterator also carries its
+subagent children's output (see `Options.include_subagent_messages`).
+"""
+
+from __future__ import annotations
+
+import enum
+import os
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Literal, Union
+
+# --- Content blocks -------------------------------------------------------
+
+
+@dataclass
+class TextBlock:
+    text: str
+
+
+@dataclass
+class ThinkingBlock:
+    text: str
+    signature: str | None = None
+
+
+@dataclass
+class ToolUseBlock:
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass
+class ToolResultBlock:
+    tool_use_id: str
+    content: list[ContentBlock]
+    is_error: bool = False
+    summary: str | None = None
+
+
+ContentBlock = Union[TextBlock, ThinkingBlock, ToolUseBlock, ToolResultBlock]
+
+
+# --- Messages ------------------------------------------------------------
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+
+@dataclass
+class AssistantMessage:
+    """One provider response, assembled from the stream's deltas."""
+
+    session_id: str
+    content: list[ContentBlock]
+    model: str = ""
+    stop_reason: str | None = None
+    usage: Usage | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(b.text for b in self.content if isinstance(b, TextBlock))
+
+
+@dataclass
+class UserMessage:
+    """A stored user-role message (from `Session.messages()`): a prompt or tool results."""
+
+    session_id: str
+    content: list[ContentBlock]
+
+
+@dataclass
+class StoredMessage:
+    seq: int
+    message: AssistantMessage | UserMessage
+    created_at_unix_ms: int = 0
+    agent_preset: str = ""
+    model: str = ""
+
+
+@dataclass
+class ResultMessage:
+    """End of one turn (TurnCompletedEvent).
+
+    stop_reason is the StopReason enum name without its prefix, lower-cased:
+    "end_turn", "tool_use", "max_tokens", "cancelled", "paused", "rejected", ...
+    `result` is the structured result a tool finished the turn with (parsed
+    JSON when it parses); `failure` the reason a tool failed the turn.
+    """
+
+    session_id: str
+    stop_reason: str
+    usage: Usage
+    usage_estimated: bool = False
+    hit_max_turns: bool = False
+    result: Any = None
+    failure: str | None = None
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def is_error(self) -> bool:
+        return (
+            bool(self.errors)
+            or self.failure is not None
+            or self.stop_reason in ("rejected", "refusal", "content_filter")
+        )
+
+
+# --- Events ----------------------------------------------------------------
+
+
+@dataclass
+class StreamEvent:
+    """A raw stream delta; only yielded with Options.include_partial_messages."""
+
+    session_id: str
+    type: str  # "text_delta", "thinking_delta", "tool_use_start", ...
+    data: dict[str, Any]
+
+
+@dataclass
+class ToolExecution:
+    session_id: str
+    tool_use_id: str
+    tool_name: str
+    started: bool
+    summary: str = ""
+    input: dict[str, Any] | None = None
+    is_error: bool | None = None
+    duration_ms: int = 0
+    backgroundable: bool = False
+
+
+@dataclass
+class ToolOutput:
+    """Live (lossy, tail-only) tool output."""
+
+    session_id: str
+    tool_use_id: str
+    chunk: str
+
+
+@dataclass
+class SessionMetadata:
+    session_id: str
+    name: str = ""
+    agent_preset: str = ""
+    model: str = ""
+    permission_mode: str = ""
+    context_window_tokens: int = 0
+    paused: bool = False
+
+
+@dataclass
+class SubagentStarted:
+    session_id: str
+    child_session_id: str
+    task: str = ""
+    blocking: bool = False
+
+
+@dataclass
+class BackgroundTask:
+    session_id: str
+    tool_use_id: str
+    tool_name: str
+    command: str
+    state: str  # "started" | "completed" | "failed" | "timed_out" | "killed"
+
+
+@dataclass
+class ErrorEvent:
+    session_id: str
+    message: str
+    category: str = "unspecified"
+    http_status: int | None = None
+    is_retryable: bool = False
+
+
+@dataclass
+class Notice:
+    session_id: str
+    message: str
+
+
+@dataclass
+class CommandResult:
+    session_id: str
+    request_id: str
+    status: str  # "ok" | "error" | "cancelled"
+    message: str = ""
+    submitted_turn: bool = False
+
+
+@dataclass
+class TurnQueued:
+    session_id: str
+    turn_id: int
+    text: str
+    steered: bool = False
+
+
+@dataclass
+class TurnStarted:
+    session_id: str
+    turn_id: int
+
+
+@dataclass
+class TurnCanceled:
+    session_id: str
+    turn_id: int
+    removed: bool
+
+
+@dataclass
+class Compaction:
+    session_id: str
+    trigger: str
+    folded_messages: int
+    tokens_before: int
+    tokens_after: int
+    summary: str
+    skipped: bool = False
+    warning: str = ""
+
+
+@dataclass
+class SessionRewound:
+    session_id: str
+    truncated_to_seq: int
+    active_last_seq: int
+
+
+@dataclass
+class ResyncRequired:
+    """Events were missed; the transcript (Session.messages()) is authoritative."""
+
+    session_id: str
+    reason: str
+
+
+@dataclass
+class SessionIdle:
+    session_id: str
+
+
+@dataclass
+class SessionEndedEvent:
+    session_id: str
+
+
+Message = Union[
+    AssistantMessage, ResultMessage, StreamEvent, ToolExecution, ToolOutput,
+    SessionMetadata, SubagentStarted, BackgroundTask, ErrorEvent, Notice,
+    CommandResult, TurnQueued, TurnStarted, TurnCanceled, Compaction,
+    SessionRewound, ResyncRequired, SessionIdle, SessionEndedEvent,
+]
+
+
+# --- Server requests and callbacks ----------------------------------------
+
+
+@dataclass
+class GrantOffer:
+    key: str
+    label: str
+
+
+@dataclass
+class PermissionRequest:
+    session_id: str
+    request_id: str
+    tool_name: str
+    summary: str
+    grants: list[GrantOffer]
+    complete: bool
+    reason: str = ""
+    preview: str = ""
+    plugin: str = ""
+
+
+@dataclass
+class PermissionAllow:
+    # Grant keys (from PermissionRequest.grants) to remember for this session.
+    granted_keys: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PermissionDeny:
+    message: str = ""  # reaches the model in the denial's tool result
+    stop_turn: bool = False  # end the turn instead of handing the denial back
+
+
+PermissionResult = Union[PermissionAllow, PermissionDeny]
+
+
+@dataclass
+class ConfirmationRequest:
+    session_id: str
+    request_id: str
+    kind: str
+    title: str
+    detail: str
+    options: list[str]
+
+
+@dataclass
+class PluginPrompt:
+    session_id: str
+    request_id: str
+    kind: str  # which renderer draws it, e.g. "ask"
+    payload: Any  # the plugin's JSON request, parsed
+
+
+@dataclass
+class PromptAnswer:
+    answer: Any  # JSON-serializable; validated by the tool that asked
+
+
+class PromptDismissed:
+    """Return this from on_prompt to decline (the user pressed Escape)."""
+
+
+_T = Any
+MaybeAwaitable = Union[_T, Awaitable[_T]]
+CanUseTool = Callable[[PermissionRequest], MaybeAwaitable]
+OnConfirmation = Callable[[ConfirmationRequest], MaybeAwaitable]
+OnPrompt = Callable[[PluginPrompt], MaybeAwaitable]
+
+
+class PermissionMode(str, enum.Enum):
+    """Mirrors PermissionRunMode.
+
+    ALLOW_ONLY turns every "ask" into a deny (no human attached); NORMAL
+    sends asks to `can_use_tool`; BYPASS auto-approves (configured denies
+    still apply).
+    """
+
+    ALLOW_ONLY = "allow_only"
+    NORMAL = "normal"
+    BYPASS = "bypass"
+
+
+# --- Options -----------------------------------------------------------------
+
+
+@dataclass
+class Options:
+    """How to connect, and how to run a session.
+
+    Connection: `server` (socket path, host:port or URI; default the local
+    socket), `autospawn` (start a local server if none answers) and
+    `server_bin`.
+
+    Session: `agent` (a preset name, or an AgentDefinition, installed as a
+    preset file on first use), `model` ("<provider>/<model>"), `cwd`
+    (the project root; default the current directory), `name`, `signals`,
+    and `resume` (a stored session id to reopen instead of creating one).
+
+    Permissions: with `can_use_tool` set the default mode is NORMAL and every
+    "ask" reaches it; without one it is ALLOW_ONLY. `on_confirmation` answers
+    command confirmations (return an option, or None to decline); `on_prompt`
+    answers plugin prompts (return PromptAnswer, PromptDismissed, or None for
+    "no human here").
+
+    Tools: `toolsets` (Toolset objects) are served from this process for as
+    long as the client is connected, through the server's sdk-tools plugin;
+    every session the client opens is bound to it, so its calls run here.
+    Toolsets named by an AgentDefinition in `agent` are served too.
+    """
+
+    # connection
+    server: str | os.PathLike[str] | None = None
+    autospawn: bool = True
+    server_bin: str | os.PathLike[str] | None = None
+    # session
+    agent: Any = None  # str | AgentDefinition
+    model: str | None = None
+    cwd: str | os.PathLike[str] | None = None
+    name: str | None = None
+    signals: list[str] = field(default_factory=list)
+    resume: str | None = None
+    # permissions and prompts
+    permission_mode: PermissionMode | Literal["allow_only", "normal", "bypass"] | None = None
+    can_use_tool: CanUseTool | None = None
+    on_confirmation: OnConfirmation | None = None
+    on_prompt: OnPrompt | None = None
+    # tools served from this process (minimal_sdk.tools.Toolset)
+    toolsets: list[Any] = field(default_factory=list)
+    # output
+    include_partial_messages: bool = False
+    include_subagent_messages: bool = True
+
+
+__all__ = [
+    "TextBlock", "ThinkingBlock", "ToolUseBlock", "ToolResultBlock", "ContentBlock",
+    "Usage", "AssistantMessage", "UserMessage", "StoredMessage", "ResultMessage",
+    "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SubagentStarted",
+    "BackgroundTask", "ErrorEvent", "Notice", "CommandResult", "TurnQueued", "TurnStarted",
+    "TurnCanceled", "Compaction", "SessionRewound", "ResyncRequired", "SessionIdle",
+    "SessionEndedEvent", "Message", "GrantOffer", "PermissionRequest", "PermissionAllow",
+    "PermissionDeny", "PermissionResult", "ConfirmationRequest", "PluginPrompt",
+    "PromptAnswer", "PromptDismissed", "PermissionMode", "Options",
+]

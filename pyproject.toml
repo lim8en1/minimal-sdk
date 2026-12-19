@@ -1,0 +1,33 @@
+[project]
+name = "minimal-sdk"
+version = "0.1.0"
+description = "Python SDK for the minimal agent harness"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+    "grpcio>=1.86.1",
+    "protobuf>=7.35.1",
+]
+
+[dependency-groups]
+dev = [
+    "grpcio-tools==1.86.1",
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["minimal_sdk"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+timeout = 60
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: needs a built minimal-server (set MINIMAL_BUILD)"]
