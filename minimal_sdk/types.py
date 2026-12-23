@@ -109,7 +109,9 @@ class ResultMessage:
     """End of one turn (TurnCompletedEvent).
 
     stop_reason is the StopReason enum name without its prefix, lower-cased:
-    "end_turn", "tool_use", "max_tokens", "cancelled", "paused", "rejected", ...
+    "end_turn", "tool_use", "max_tokens", "cancelled", "paused", "rejected",
+    "guarded" (a plugin guard or budget stopped the turn; an ErrorEvent says
+    which and why), ...
     `result` is the structured result a tool finished the turn with (parsed
     JSON when it parses); `failure` the reason a tool failed the turn.
     """
@@ -128,7 +130,7 @@ class ResultMessage:
         return (
             bool(self.errors)
             or self.failure is not None
-            or self.stop_reason in ("rejected", "refusal", "content_filter")
+            or self.stop_reason in ("rejected", "refusal", "content_filter", "guarded")
         )
 
 
@@ -208,9 +210,29 @@ class ErrorEvent:
 
 
 @dataclass
+class ProviderRetry:
+    """A provider request failed retryably; attempt `attempt` of `max_retries`
+    starts after `delay_ms`."""
+
+    error: ErrorEvent
+    attempt: int
+    max_retries: int
+    delay_ms: int
+
+
+@dataclass
 class Notice:
+    """Information, not a failure.
+
+    With `retry` set it announces a provider retry: whatever the failed
+    attempt streamed is superseded. The SDK drops that attempt's unfinished
+    AssistantMessage itself; raw StreamEvents already yielded
+    (include_partial_messages) are not retracted, so discard them here.
+    """
+
     session_id: str
     message: str
+    retry: ProviderRetry | None = None
 
 
 @dataclass
@@ -234,6 +256,10 @@ class TurnQueued:
 
 @dataclass
 class TurnStarted:
+    """A turn started running (every turn, paired with its ResultMessage).
+    turn_id is the submission's TurnQueued id; 0 for a turn the server
+    started itself (a wake on injected messages, a resume kick)."""
+
     session_id: str
     turn_id: int
 
@@ -273,6 +299,9 @@ class ResyncRequired:
 
     session_id: str
     reason: str
+    # Whether a turn is running at this point: the hole may have swallowed
+    # the TurnStarted/ResultMessage edges. None from servers that predate it.
+    turn_in_flight: bool | None = None
 
 
 @dataclass
@@ -425,6 +454,11 @@ class Options:
     name: str | None = None
     signals: list[str] = field(default_factory=list)
     resume: str | None = None
+    # Ceiling on tool rounds per turn, replacing the preset's `steps`.
+    max_steps: int | None = None
+    # Per-run options for plugins' round gates, by plugin name: a dict (sent
+    # as JSON) or a JSON object as text, e.g. {"cost-tracker": {"max_usd": 5}}.
+    plugin_options: dict[str, Any] = field(default_factory=dict)
     # permissions and prompts
     permission_mode: PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"] | None = None
     can_use_tool: CanUseTool | None = None
@@ -443,6 +477,7 @@ __all__ = [
     "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SubagentStarted",
     "BackgroundTask", "ErrorEvent", "Notice", "CommandResult", "TurnQueued", "TurnStarted",
     "TurnCanceled", "Compaction", "SessionRewound", "ResyncRequired", "SessionIdle",
+    "ProviderRetry",
     "SessionEndedEvent", "Message", "GrantOffer", "PermissionRequest", "PermissionAllow",
     "PermissionDeny", "PermissionResult", "ConfirmationRequest", "PluginPrompt",
     "PromptAnswer", "PromptDismissed", "PermissionMode", "Options",

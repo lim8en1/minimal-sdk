@@ -59,6 +59,26 @@ class CommandInfo:
     sensitive_args: bool = False
 
 
+def _run_limits(options: t.Options) -> dict[str, Any]:
+    """CreateSessionRequest's per-stream run limits (max_steps, plugin_options)."""
+    limits: dict[str, Any] = {}
+    if options.max_steps is not None:
+        if options.max_steps < 0:
+            raise ValueError("max_steps must be >= 0 (0 = the preset's steps)")
+        limits["max_steps"] = options.max_steps
+    if options.plugin_options:
+        encoded = {}
+        for plugin, value in options.plugin_options.items():
+            if isinstance(value, str):
+                encoded[plugin] = value  # already a JSON object as text
+            elif isinstance(value, dict):
+                encoded[plugin] = json.dumps(value)
+            else:
+                raise TypeError(f"plugin_options[{plugin!r}] must be a dict or JSON text")
+        limits["plugin_options"] = encoded
+    return limits
+
+
 def _project_root(cwd: str | os.PathLike[str] | None) -> str:
     return str(Path(cwd).resolve() if cwd is not None else Path.cwd())
 
@@ -268,7 +288,7 @@ class MinimalClient:
         request = pb.CreateSessionRequest(
             name=opts.name or "", agent_preset=self._agent_name(opts.agent),
             project_root=_project_root(opts.cwd), run_mode=run_mode_for(opts),
-            model=opts.model or "", signals=list(opts.signals))
+            model=opts.model or "", signals=list(opts.signals), **_run_limits(opts))
         response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
         return await self._open(response.session, opts, created=True)
 
@@ -285,7 +305,8 @@ class MinimalClient:
         opts = self._merged(options, {"agent": agent, "model": model})
         request = pb.CreateSessionRequest(
             session_id=session_id, agent_preset=self._agent_name(opts.agent),
-            model=opts.model or "", run_mode=run_mode_for(opts), signals=list(opts.signals))
+            model=opts.model or "", run_mode=run_mode_for(opts), signals=list(opts.signals),
+            **_run_limits(opts))  # per stream, like signals: re-supplied on resume
         try:
             response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
         except AlreadyExists:

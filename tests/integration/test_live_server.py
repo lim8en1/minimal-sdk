@@ -134,3 +134,22 @@ async def test_autospawn(arena, provider, monkeypatch):
         # Whatever failed, the spawned server must not outlive the arena.
         for pid in _servers_listening_on(socket_path):
             _stop(pid)
+
+
+async def test_run_limits_reach_the_server(live, provider):
+    # plugin_options naming a plugin with no round gate is INVALID_ARGUMENT on
+    # the server (proto: CreateSessionRequest.plugin_options): proof they arrive.
+    from minimal_sdk import InvalidRequest
+
+    live.plugin_options = {"no-such-plugin": {"x": 1}}
+    async with MinimalClient(live) as client:
+        with pytest.raises(InvalidRequest):
+            await client.create_session()
+        live.plugin_options = {}
+        live.max_steps = 3
+        session = await client.create_session(live)
+        provider.script.append("within limits")
+        await session.query("hi")
+        items = [i async for i in session.receive_response()]
+        assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["within limits"]
+        await session.close()

@@ -67,6 +67,12 @@ def stored_message(session_id: str, stored: pb.StoredMessage) -> t.StoredMessage
                            stored.agent_preset, stored.model)
 
 
+def error_event(session_id: str, e: cpb.ErrorEvent) -> t.ErrorEvent:
+    return t.ErrorEvent(
+        session_id, e.message, enum_name(cpb.LlmErrorCategory, e.category, "LLM_ERROR_CATEGORY_"),
+        e.http_status if e.HasField("http_status") else None, e.is_retryable)
+
+
 def command_result(session_id: str, r: pb.CommandResult) -> t.CommandResult:
     display = enum_name(pb.CommandDisplay, r.display, "COMMAND_DISPLAY_")
     return t.CommandResult(session_id, r.request_id,
@@ -209,10 +215,7 @@ def server_event(
         out.append(t.SessionMetadata(sid, m.name, m.agent_preset, m.model, m.permission_mode,
                                      m.context_window_tokens, m.paused))
     elif kind == "error":
-        e = ev.error
-        out.append(t.ErrorEvent(
-            sid, e.message, enum_name(cpb.LlmErrorCategory, e.category, "LLM_ERROR_CATEGORY_"),
-            e.http_status if e.HasField("http_status") else None, e.is_retryable))
+        out.append(error_event(sid, ev.error))
     elif kind == "turn_completed":
         flushed = assembler.flush()
         if flushed is not None:
@@ -236,9 +239,19 @@ def server_event(
         out.append(t.SessionEndedEvent(sid))
     elif kind == "resync_required":
         assembler.discard()  # deltas on both sides of the hole must not be stitched
-        out.append(t.ResyncRequired(sid, ev.resync_required.reason))
+        r = ev.resync_required
+        out.append(t.ResyncRequired(
+            sid, r.reason, r.turn_in_flight if r.HasField("turn_in_flight") else None))
     elif kind == "notice":
-        out.append(t.Notice(sid, ev.notice.message))
+        n = ev.notice
+        retry = None
+        if n.HasField("retry"):
+            # The failed attempt's output is superseded by the retry, which
+            # streams its response again from message_start.
+            assembler.discard()
+            retry = t.ProviderRetry(error_event(sid, n.retry.error), n.retry.attempt,
+                                    n.retry.max_retries, n.retry.delay_ms)
+        out.append(t.Notice(sid, n.message, retry))
     elif kind == "turn_queued":
         q = ev.turn_queued
         out.append(t.TurnQueued(sid, q.turn_id, q.text, q.steered))

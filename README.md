@@ -58,6 +58,11 @@ async with MinimalClient(options) as client:
 - **Permissions.** Without `can_use_tool`, sessions run in `allow_only` mode:
   every "ask" becomes a deny, because no human is attached. You can also set
   `permission_mode="bypass"`.
+- **Run limits:** `Options(max_steps=20)` caps tool rounds per turn, and
+  `plugin_options={"cost-tracker": {"max_usd": 5}}` passes options to plugins'
+  round gates. A turn a guard or budget stops ends with `stop_reason ==
+  "guarded"`. A provider retry arrives as a `Notice` with `retry` set; the SDK
+  drops the failed attempt's unfinished message itself.
 - **Other session controls:** `session.interrupt()`, `set_paused()`,
   `rewind(seq)`, `command("compact")`, `messages()` (the stored transcript).
 - **Client calls:** `client.resume(id)`, `client.fork(id, model=...)`,

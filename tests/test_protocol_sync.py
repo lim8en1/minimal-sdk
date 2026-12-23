@@ -1,0 +1,122 @@
+"""Handling of the protocol additions synced from minimal main (3c21b462):
+provider-retry notices, STOP_REASON_GUARDED, ResyncRequired.turn_in_flight,
+and CreateSessionRequest's per-stream run limits."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from minimal_sdk import (
+    AssistantMessage,
+    MinimalClient,
+    Notice,
+    ResultMessage,
+    ResyncRequired,
+)
+from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
+from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
+
+from .fake_server import FakeStream, text_reply, turn_completed
+
+
+async def run_turn(options, fake, script):
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        items = [i async for i in session.receive_response()]
+        await session.close("detach")
+    return items
+
+
+async def test_a_provider_retry_supersedes_the_failed_attempts_output(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        se = cpb.StreamEvent
+        await stream.send(stream_event=se(message_start=cpb.MessageStartEvent(model="m")))
+        await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="half an ans")))
+        await stream.send(notice=pb.NoticeEvent(
+            message="retrying", retry=pb.ProviderRetry(
+                error=cpb.ErrorEvent(message="overloaded", http_status=529,
+                                     category=cpb.LLM_ERROR_CATEGORY_RATE_LIMIT,
+                                     is_retryable=True),
+                attempt=1, max_retries=3, delay_ms=500)))
+        await stream.send_all(text_reply("the full answer"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    items = await run_turn(options, fake, script)
+    assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["the full answer"]
+    notice = next(i for i in items if isinstance(i, Notice))
+    assert notice.retry is not None
+    assert (notice.retry.attempt, notice.retry.max_retries, notice.retry.delay_ms) == (1, 3, 500)
+    assert notice.retry.error.http_status == 529 and notice.retry.error.category == "rate_limit"
+
+
+async def test_a_plain_notice_keeps_the_open_message(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        se = cpb.StreamEvent
+        await stream.send(stream_event=se(message_start=cpb.MessageStartEvent()))
+        await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="kept ")))
+        await stream.send(notice=pb.NoticeEvent(message="just information"))
+        await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="whole")))
+        await stream.send(stream_event=se(message_stop=cpb.MessageStopEvent()))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    items = await run_turn(options, fake, script)
+    assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["kept whole"]
+    assert next(i for i in items if isinstance(i, Notice)).retry is None
+
+
+async def test_a_guarded_turn_is_an_error_result(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(error=cpb.ErrorEvent(message="repetition-guard: the model repeats"))
+        await stream.send(**turn_completed(stop=cpb.STOP_REASON_GUARDED))
+        await stream.drain()
+
+    result = (await run_turn(options, fake, script))[-1]
+    assert isinstance(result, ResultMessage)
+    assert result.stop_reason == "guarded" and result.is_error
+    assert result.errors == ["repetition-guard: the model repeats"]
+
+
+async def test_resync_reports_whether_a_turn_is_in_flight(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(resync_required=pb.ResyncRequiredEvent(reason="overflow",
+                                                                 turn_in_flight=True))
+        await stream.send(resync_required=pb.ResyncRequiredEvent(reason="late_attach"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    resyncs = [i for i in await run_turn(options, fake, script) if isinstance(i, ResyncRequired)]
+    assert [r.turn_in_flight for r in resyncs] == [True, None]
+
+
+async def test_run_limits_are_sent_on_create_and_resume(fake, options):
+    options.max_steps = 5
+    options.plugin_options = {"cost-tracker": {"max_usd": 5}, "other": '{"a": 1}'}
+    async with MinimalClient(options) as client:
+        for session in (await client.create_session(), await client.resume("old")):
+            await session.close("detach")
+    for request in fake.service.create_requests:
+        assert request.max_steps == 5
+        assert json.loads(request.plugin_options["cost-tracker"]) == {"max_usd": 5}
+        assert request.plugin_options["other"] == '{"a": 1}'
+
+
+async def test_run_limits_are_validated_before_sending(fake, options):
+    async with MinimalClient(options) as client:
+        options.max_steps = -1
+        with pytest.raises(ValueError, match="max_steps"):
+            await client.create_session(options)
+        options.max_steps = None
+        options.plugin_options = {"cost-tracker": 5}
+        with pytest.raises(TypeError, match="plugin_options"):
+            await client.create_session(options)
+    assert fake.service.create_requests == []

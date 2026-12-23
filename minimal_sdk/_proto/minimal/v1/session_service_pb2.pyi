@@ -414,10 +414,12 @@ class SessionEndedEvent(_message.Message):
     def __init__(self) -> None: ...
 
 class ResyncRequiredEvent(_message.Message):
-    __slots__ = ("reason",)
+    __slots__ = ("reason", "turn_in_flight")
     REASON_FIELD_NUMBER: _ClassVar[int]
+    TURN_IN_FLIGHT_FIELD_NUMBER: _ClassVar[int]
     reason: str
-    def __init__(self, reason: _Optional[str] = ...) -> None: ...
+    turn_in_flight: bool
+    def __init__(self, reason: _Optional[str] = ..., turn_in_flight: _Optional[bool] = ...) -> None: ...
 
 class PromptResolvedEvent(_message.Message):
     __slots__ = ("request_id",)
@@ -426,10 +428,24 @@ class PromptResolvedEvent(_message.Message):
     def __init__(self, request_id: _Optional[str] = ...) -> None: ...
 
 class NoticeEvent(_message.Message):
-    __slots__ = ("message",)
+    __slots__ = ("message", "retry")
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    RETRY_FIELD_NUMBER: _ClassVar[int]
     message: str
-    def __init__(self, message: _Optional[str] = ...) -> None: ...
+    retry: ProviderRetry
+    def __init__(self, message: _Optional[str] = ..., retry: _Optional[_Union[ProviderRetry, _Mapping]] = ...) -> None: ...
+
+class ProviderRetry(_message.Message):
+    __slots__ = ("error", "attempt", "max_retries", "delay_ms")
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    ATTEMPT_FIELD_NUMBER: _ClassVar[int]
+    MAX_RETRIES_FIELD_NUMBER: _ClassVar[int]
+    DELAY_MS_FIELD_NUMBER: _ClassVar[int]
+    error: _common_pb2.ErrorEvent
+    attempt: int
+    max_retries: int
+    delay_ms: int
+    def __init__(self, error: _Optional[_Union[_common_pb2.ErrorEvent, _Mapping]] = ..., attempt: _Optional[int] = ..., max_retries: _Optional[int] = ..., delay_ms: _Optional[int] = ...) -> None: ...
 
 class ServerEvent(_message.Message):
     __slots__ = ("session_id", "stream_event", "tool_execution", "tool_output_delta", "permission_request", "confirmation_request", "command_result", "subagent_started", "session_metadata", "error", "turn_completed", "background_task", "session_rewound", "session_ended", "resync_required", "prompt_resolved", "plugin_prompt", "turn_queued", "turn_canceled", "compaction", "turn_started", "session_idle", "notice")
@@ -702,7 +718,14 @@ class DeleteSessionResponse(_message.Message):
     def __init__(self) -> None: ...
 
 class CreateSessionRequest(_message.Message):
-    __slots__ = ("name", "agent_preset", "project_root", "run_mode", "model", "session_id", "signals", "remembered_selection")
+    __slots__ = ("name", "agent_preset", "project_root", "run_mode", "model", "session_id", "signals", "remembered_selection", "max_steps", "plugin_options")
+    class PluginOptionsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     NAME_FIELD_NUMBER: _ClassVar[int]
     AGENT_PRESET_FIELD_NUMBER: _ClassVar[int]
     PROJECT_ROOT_FIELD_NUMBER: _ClassVar[int]
@@ -711,6 +734,8 @@ class CreateSessionRequest(_message.Message):
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     SIGNALS_FIELD_NUMBER: _ClassVar[int]
     REMEMBERED_SELECTION_FIELD_NUMBER: _ClassVar[int]
+    MAX_STEPS_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_OPTIONS_FIELD_NUMBER: _ClassVar[int]
     name: str
     agent_preset: str
     project_root: str
@@ -719,7 +744,9 @@ class CreateSessionRequest(_message.Message):
     session_id: str
     signals: _containers.RepeatedScalarFieldContainer[str]
     remembered_selection: bool
-    def __init__(self, name: _Optional[str] = ..., agent_preset: _Optional[str] = ..., project_root: _Optional[str] = ..., run_mode: _Optional[_Union[PermissionRunMode, str]] = ..., model: _Optional[str] = ..., session_id: _Optional[str] = ..., signals: _Optional[_Iterable[str]] = ..., remembered_selection: _Optional[bool] = ...) -> None: ...
+    max_steps: int
+    plugin_options: _containers.ScalarMap[str, str]
+    def __init__(self, name: _Optional[str] = ..., agent_preset: _Optional[str] = ..., project_root: _Optional[str] = ..., run_mode: _Optional[_Union[PermissionRunMode, str]] = ..., model: _Optional[str] = ..., session_id: _Optional[str] = ..., signals: _Optional[_Iterable[str]] = ..., remembered_selection: _Optional[bool] = ..., max_steps: _Optional[int] = ..., plugin_options: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class CreateSessionResponse(_message.Message):
     __slots__ = ("session",)

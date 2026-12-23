@@ -26,6 +26,7 @@ class StopReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     STOP_REASON_CANCELLED: _ClassVar[StopReason]
     STOP_REASON_PAUSED: _ClassVar[StopReason]
     STOP_REASON_REJECTED: _ClassVar[StopReason]
+    STOP_REASON_GUARDED: _ClassVar[StopReason]
 
 class LlmErrorCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -49,6 +50,7 @@ STOP_REASON_REFUSAL: StopReason
 STOP_REASON_CANCELLED: StopReason
 STOP_REASON_PAUSED: StopReason
 STOP_REASON_REJECTED: StopReason
+STOP_REASON_GUARDED: StopReason
 LLM_ERROR_CATEGORY_UNSPECIFIED: LlmErrorCategory
 LLM_ERROR_CATEGORY_TRANSPORT: LlmErrorCategory
 LLM_ERROR_CATEGORY_RATE_LIMIT: LlmErrorCategory
