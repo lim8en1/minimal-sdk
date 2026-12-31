@@ -584,7 +584,13 @@ class MinimalClient:
         if opts.permission_mode is not None or opts.can_use_tool is not None:
             request.run_mode = run_mode_for(opts)
         response = await self._unary("ForkSession", request, CREATE_TIMEOUT)
-        return await self._open(response.session, opts, created=True)
+        summary = response.session
+        if opts.retention is not None:
+            # ForkSessionRequest carries no retention class (a fork defaults to
+            # its own); apply the requested one before anything runs in it.
+            summary = await self._unary("UpdateSession", pb.UpdateSessionRequest(
+                session_id=summary.session_id, retention_class=opts.retention))
+        return await self._open(summary, opts, created=True)
 
     async def get_session(self, session_id: str) -> SessionInfo:
         summary = await self._unary("GetSession",

@@ -231,3 +231,14 @@ async def test_query_with_an_output_type(fake, options, tmp_path, monkeypatch):
     options.agent = "a-named-preset"
     with pytest.raises(ValueError, match="AgentDefinition"):
         await collect(query("x", options, output_type=Order))
+
+
+async def test_a_fork_gets_the_requested_retention(fake, options):
+    # ForkSessionRequest has no retention field: the SDK applies it right after.
+    options.retention = "scratch"
+    async with MinimalClient(options) as client:
+        fork = await client.fork("src")
+        assert fork.info.retention_class == "scratch"
+        await fork.close("detach")
+    assert [(r.session_id, r.retention_class) for r in fake.service.update_requests] == [
+        (fork.session_id, "scratch")]

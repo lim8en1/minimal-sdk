@@ -141,6 +141,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.listed: list[pb.SessionSummary] = []
         self.status_events: list[pb.SessionStatusEvent] = []
         self.group_requests: list[Any] = []
+        self.update_requests: list[pb.UpdateSessionRequest] = []
         self.server_info_status: grpc.StatusCode | None = None
         self.presence_status: grpc.StatusCode | None = None
         self.presence_details = ""
@@ -223,6 +224,11 @@ class FakeService(pb_grpc.SessionServiceServicer):
     async def UpdateGroup(self, request: pb.UpdateGroupRequest, context: Any) -> Any:
         self.group_requests.append(request)
         return pb.GroupSummary(group_id=request.group.ref, name="group")
+
+    async def UpdateSession(self, request: pb.UpdateSessionRequest, context: Any) -> Any:
+        self.update_requests.append(request)
+        return pb.SessionSummary(session_id=request.session_id,
+                                 retention_class=request.retention_class)
 
     async def GetServerInfo(self, request: Any, context: Any) -> Any:
         if self.server_info_status is not None:

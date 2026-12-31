@@ -243,9 +243,11 @@ scripts/sync_proto.sh <minimal>                          # re-vendor the protos
   code match the pinned minimal revision, and -- on main and on demand -- an
   integration job that builds minimal at that revision and runs the live
   suite.
-- **Examples:** `examples/` -- a Python tool (`calculator.py`), a typed
-  result (`typed_result.py`), a budgeted fan-out (`fan_out_with_budget.py`),
-  and unit monitoring (`monitor_unit.py`).
+- **Examples:** `examples/` holds ten runnable flows -- streaming, a
+  conversation, Python tools, permissions, `ask_user`, typed results,
+  subagents, a budgeted fan-out with live status, a shared session, and the
+  blocking API. `uv run python examples/run_all.py` live-tests them against a
+  real server (see `examples/README.md`).
 - **Protos.** The protos in `proto/` are copied from minimal. The revision they
   came from is in `minimal_sdk/_proto/SOURCE`.
 - **Version checks.** The C++ client checks the server's `abi_tag`. A Python
