@@ -150,6 +150,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.presence_details = ""
         self.plugin_status: grpc.StatusCode | None = None
         self._next = 0
+        # Exceptions raised inside scripts; the `fake` fixture fails the test on them.
+        self.script_errors: list[BaseException] = []
 
     def ends(self, session_id: str) -> list[int]:
         """EndSession modes the client sent for a session."""
@@ -181,7 +183,16 @@ class FakeService(pb_grpc.SessionServiceServicer):
         stream = FakeStream(self, context, first)
         self.streams.append(stream)
         script = self.scripts.get(first.session_id, self.default_script)
-        await script(stream)
+        try:
+            await script(stream)
+        except grpc.aio.AbortError:
+            raise  # a scripted abort is the script's answer, not a failure
+        except Exception as error:  # noqa: BLE001 -- recorded; the fixture re-raises it
+            # Without this a failing assert in a script only ended the RPC with
+            # UNKNOWN (an SDK ErrorEvent), and a test that did not read to the
+            # end passed with its traceback lost.
+            self.script_errors.append(error)
+            raise
 
     async def PluginSubscribe(self, request: pb.PluginCallRequest, context: Any) -> Any:
         tools = self.sdk_tools

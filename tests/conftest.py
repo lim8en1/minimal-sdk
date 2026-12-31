@@ -16,6 +16,11 @@ def fake() -> Iterator[FakeServer]:
         yield server
     finally:
         server.stop()
+    if server.service.script_errors:
+        # A script's own failure (an assert on what the client sent, say) is
+        # the test's failure, whatever the client side saw.
+        first = server.service.script_errors[0]
+        raise AssertionError(f"a fake-server script raised: {first!r}") from first
 
 
 @pytest.fixture

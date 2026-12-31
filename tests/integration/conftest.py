@@ -13,9 +13,15 @@ from .harness import Arena, FakeProvider
 BUILD = os.environ.get("MINIMAL_BUILD")
 
 
+HERE = Path(__file__).resolve().parent
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
-        if "integration" in str(item.fspath):
+        # The hook sees every collected item: only this directory's are
+        # integration tests (a substring test on the absolute path also
+        # matched a checkout under any directory named "integration...").
+        if HERE in Path(str(item.fspath)).resolve().parents:
             item.add_marker(pytest.mark.integration)
             if not BUILD:
                 item.add_marker(pytest.mark.skip(

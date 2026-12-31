@@ -162,9 +162,13 @@ async def test_interrupt_names_our_turn(fake, options):
         await session.query("x")
         reader = asyncio.create_task(collect(session.receive_response()))
         await asyncio.sleep(0.1)
-        await session.interrupt(include_queued=True)     # while queued
+        # While queued: cancel_queued_turn now, and the cancel stays wanted.
+        await session.interrupt(include_queued=True)
         await asyncio.sleep(0.2)
-        await session.interrupt(include_queued=True)     # while running
+        # Usually a no-op by now: the `cancel` asserted below is the automatic
+        # resend of the deferred cancel once the turn started running, which
+        # is what this test pins (not this second call).
+        await session.interrupt(include_queued=True)
         items = await reader
         await session.close("detach")
     assert cancels[0].cancel_queued_turn.turn_id == 1

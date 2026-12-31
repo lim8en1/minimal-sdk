@@ -15,6 +15,7 @@ from minimal_sdk import (
     PermissionAllow,
     PluginRefused,
     ResultMessage,
+    SessionIdle,
     SessionLaunched,
     Toolset,
     tool,
@@ -51,7 +52,10 @@ async def test_an_owned_subagent_is_attached_and_its_output_delivered(live, aren
     texts = {(i.session_id, i.text) for i in items if isinstance(i, AssistantMessage) and i.text}
     assert (child, "the child looked") in texts
     assert (session.session_id, "parent finished") in texts
-    assert isinstance(items[-1], (ResultMessage,)) or items[-1].session_id == session.session_id
+    # The children settle before the parent's response ends: it ends on the
+    # parent's own terminal item (its idle, after the detached child work).
+    assert isinstance(items[-1], (ResultMessage, SessionIdle)), items[-1]
+    assert items[-1].session_id == session.session_id
 
     async with MinimalClient(live) as client:
         info = await client.get_session(child)

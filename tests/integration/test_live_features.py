@@ -86,9 +86,12 @@ async def test_unit_status_shows_a_child_waiting_on_a_prompt(live, arena, provid
         await session.query("go")
         reader = asyncio.create_task(collect(session.receive_response()))
         async def first_waiting():
+            # The child's ask_user prompt, not the parent briefly parked on
+            # its spawn_subagent permission prompt (answered by can_use_tool).
             async for status in client.watch_status(root_session_id=session.session_id):
-                if status.waiting():
-                    return status.waiting()[0]
+                asking = [m for m in status.waiting() if m.pending_prompt_kind == "ask"]
+                if asking:
+                    return asking[0]
             return None
 
         waiting = await asyncio.wait_for(first_waiting(), 20)
@@ -124,6 +127,8 @@ async def test_groups_round_trip_and_a_group_budget_stops_a_run(live, provider):
         assert isinstance(result, ResultMessage) and result.stop_reason == "guarded"
         assert result.stop is not None and result.stop.plugin == "cost-tracker"
         assert result.stop.budget_exceeded  # reached, or unpriceable: fails closed
+        # The group's budget, not a run budget: this run set none of its own.
+        assert result.stop.code.startswith("group_budget"), result.stop.code
         await session.close("terminate")
         assert session.session_id in await client.groups.delete(group.group_id)
 

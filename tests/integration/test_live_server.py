@@ -71,6 +71,8 @@ async def test_session_turns_history_resume_fork(live, provider):
         await forked.query("fourth")
         items = await collect(forked.receive_response())
         assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["four"]
+        # the fork carried the source transcript (three turns) to the provider
+        assert len(provider.requests[-1]["messages"]) >= 7
         await forked.close("terminate")
 
 
@@ -108,6 +110,11 @@ def _stop(pid: int) -> None:
         except ProcessLookupError:
             return
         time.sleep(0.05)
+    # Still up after 10s: it must not outlive the test (and its deleted arena).
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 async def test_autospawn(arena, provider, monkeypatch):

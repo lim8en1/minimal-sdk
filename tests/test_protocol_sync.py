@@ -53,6 +53,10 @@ async def test_a_provider_retry_supersedes_the_failed_attempts_output(fake, opti
     assert notice.retry is not None
     assert (notice.retry.attempt, notice.retry.max_retries, notice.retry.delay_ms) == (1, 3, 500)
     assert notice.retry.error.http_status == 529 and notice.retry.error.category == "rate_limit"
+    # The retried turn succeeded: the superseded attempt's error is not its error.
+    result = items[-1]
+    assert isinstance(result, ResultMessage)
+    assert not result.is_error and not result.errors
 
 
 async def test_a_plain_notice_keeps_the_open_message(fake, options):

@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import stat
+import subprocess
+import sys
 from typing import Literal
 
 import pytest
@@ -260,6 +263,7 @@ def test_the_log_tail_keeps_fatal_lines(tmp_path):
     log.write_text("FATAL: providers.json is broken\n" + "noise line\n" * 2000)
     tail = _transport._log_tail(log, 0)
     assert tail.startswith("FATAL: providers.json is broken") and len(tail) <= 4000
+    assert tail.rstrip().endswith("noise line")  # and the most recent lines stay
 
 
 # --- tools --------------------------------------------------------------------------------
@@ -299,6 +303,9 @@ async def test_closing_the_client_waits_for_running_tool_calls(fake, options):
         try:
             await asyncio.sleep(30)
         finally:
+            # Cleanup that itself awaits: recorded only if close() waits for
+            # the cancelled call to finish, not merely cancels it.
+            await asyncio.sleep(0.05)
             stopped.append("long_job")
         return "never"
 
@@ -314,6 +321,11 @@ async def test_closing_the_client_waits_for_running_tool_calls(fake, options):
         await asyncio.sleep(0.01)
     await client.close()
     assert stopped == ["long_job"] and not host._calls
+    # Nothing answers (or reconnects) through the closed client afterwards.
+    calls_at_close = len(fake.service.plugin_calls)
+    await asyncio.sleep(0.2)
+    assert len(fake.service.plugin_calls) == calls_at_close
+    assert "c1" not in fake.service.sdk_tools.results
 
 
 @tool(input_schema={"type": "object", "properties": {"q": {"type": "string"}}})
@@ -370,6 +382,7 @@ def test_schema_scalar_types_and_unions_exactly():
     (lambda request: "yes", "yes"),          # a listed option
     (lambda request: "maybe", ""),           # not an option: declined
     (None, ""),                              # no callback: declined
+    (lambda request: 1 / 0, ""),             # the callback raises: declined, still answered
 ])
 async def test_confirmation_answers(fake, options, answer, expected):
     seen: list[ConfirmationRequest] = []
@@ -430,11 +443,22 @@ async def test_session_controls_send_the_right_events(fake, options):
 # --- presets ------------------------------------------------------------------------------
 
 
-def test_presets_are_utf8_escaped_and_guarded(tmp_path, monkeypatch):
-    monkeypatch.setenv("LC_ALL", "C")
+def test_presets_are_utf8_escaped_and_guarded(tmp_path):
     agent = AgentDefinition(prompt="Réponds en français — merci ✓",
                             extra={"odd: key\nwith newline": 1, "steps": 20})
-    name = agent.install(tmp_path)
+    # Installed by a process whose locale encoding is ASCII: the locale is
+    # read at interpreter start, so setting LC_ALL in this process tested
+    # nothing. A write that relied on it fails there.
+    env = {**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
+           "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "utf-8"}
+    code = ("import sys; from minimal_sdk import AgentDefinition as A; "
+            "print(A(prompt='Réponds en français — merci ✓', "
+            "extra={'odd: key\\nwith newline': 1, 'steps': 20}).install(sys.argv[1]))")
+    run = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env,
+                         capture_output=True, text=True, encoding="utf-8")
+    assert run.returncode == 0, run.stderr
+    name = run.stdout.strip()
+    assert name == agent.preset_name()
     path = tmp_path / "agents" / f"{name}.md"
     text = path.read_bytes().decode("utf-8")
     assert "merci ✓" in text

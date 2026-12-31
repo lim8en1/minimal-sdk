@@ -11,15 +11,16 @@ import tempfile
 from typing import TypedDict
 
 try:
-    from typing import NotRequired
+    from typing import NotRequired, Required
 except ImportError:  # Python 3.10
-    from typing_extensions import NotRequired
+    from typing_extensions import NotRequired, Required
 
 import grpc
 import pytest
 
 from minimal_sdk import (
     AssistantMessage,
+    BackgroundTask,
     ErrorEvent,
     MinimalClient,
     MinimalError,
@@ -102,7 +103,8 @@ async def test_4_every_grpc_status_is_a_minimal_error(fake, options):
             await client.plugin_call("x", "y")
         assert raised.value.code == grpc.StatusCode.INTERNAL
         fake.service.plugin_status = None
-        with pytest.raises(MinimalError):  # the fake has no ListModels: UNIMPLEMENTED
+        # The fake has no ListModels: UNIMPLEMENTED, an older server.
+        with pytest.raises(VersionMismatch):
             await client.list_models()
 
 
@@ -132,12 +134,19 @@ async def test_9_an_unknown_enum_value_does_not_end_the_stream(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
         await session.query("x")
-        items = await collect(session.receive_response())
+        items = []
+        # Every item, not just the response: the task event names no task of
+        # this turn's, and a conversion failure would surface only as an
+        # (ownerless) SDK ErrorEvent that receive_response never shows.
+        async for item in session.receive_messages():
+            items.append(item)
+            if isinstance(item, ResultMessage):
+                break
         await session.close("detach")
-    # (The task event itself names no task of this turn's, so it is not in the
-    # response -- what matters is that the stream survived it.)
+    tasks = [i for i in items if isinstance(i, BackgroundTask)]
+    assert [(t.tool_use_id, t.state) for t in tasks] == [("t", "unspecified")]
+    assert not [i for i in items if isinstance(i, ErrorEvent) and i.category == "sdk"]
     assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["still here"]
-    assert isinstance(items[-1], ResultMessage)
 
 
 async def test_10_writing_to_an_ended_session_raises_session_ended(fake, options):
@@ -259,19 +268,33 @@ async def test_14_every_call_is_answered_whatever_the_tool_returned(fake, option
 
 
 async def test_15_a_failed_rebind_keeps_the_new_subscription(fake, options):
+    @tool
+    def ping() -> str:
+        "Answers pong."
+        return "pong"
+
     fake.service.sdk_tools.enabled = True
-    options.toolsets = [Toolset("calc", [])]
+    options.toolsets = [Toolset("calc", [ping])]
     tools = fake.service.sdk_tools
     async with MinimalClient(options) as client:
         session = await client.create_session()
         tools.fail_bind = lambda session_id: True  # every rebind fails from now on
         await on_fake(fake, tools.push(None))  # the server ends the subscription
+        host = client.tool_host
         for _ in range(100):
-            if client.tool_host.token == "tok2":
+            if host.token == "tok2":
                 break
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.5)  # a torn-down subscription would reconnect by now
-        assert client.tool_host.token == "tok2" and len(tools.serves) == 2
+        assert host.token == "tok2" and len(tools.serves) == 2
+        # Alive, not merely holding the token: no failure, ready, and serving.
+        assert host._failure is None and host._ready.is_set()
+        assert not host._loop_task.done()
+        await on_fake(fake, tools.push({"type": "call", "call_id": "c9",
+                                        "session_id": session.session_id, "tool_use_id": "tu",
+                                        "toolset": "calc", "tool": "ping", "input": {}}))
+        result = await on_fake(fake, tools.wait_result("c9"))
+        assert result["token"] == "tok2" and result["content"] == "pong"
         tools.fail_bind = lambda session_id: False
         await session.close("detach")
 
@@ -302,6 +325,11 @@ class Partial(TypedDict):
     b: NotRequired[int]
 
 
+class Optional_(TypedDict, total=False):
+    a: Required[str]
+    b: int
+
+
 def test_17_typeddict_required_markers_are_unwrapped():
     @tool
     def g(p: Partial) -> str:
@@ -311,6 +339,15 @@ def test_17_typeddict_required_markers_are_unwrapped():
     schema = g.input_schema["properties"]["p"]
     assert schema["properties"]["b"] == {"type": "integer"}
     assert schema["required"] == ["a"]
+
+    @tool
+    def h(p: Optional_) -> str:
+        "x"
+        return ""
+
+    schema = h.input_schema["properties"]["p"]
+    assert schema["properties"]["a"] == {"type": "string"}  # Required[...] unwrapped
+    assert schema["required"] == ["a"]  # total=False: only the Required field
 
 
 def test_return_annotation_is_not_a_context_parameter():
@@ -344,12 +381,19 @@ async def test_19_a_client_that_waited_for_the_lock_spawns_itself(monkeypatch):
 
     spawned_pipes: list[int] = []
     monkeypatch.setattr(_transport, "_spawn", fake_spawn)
+    # The first probe must fail fast: with its real 2s timeout the holder had
+    # long released the lock, and the wait below was never exercised.
+    monkeypatch.setattr(_transport, "PROBE_TIMEOUT", 0.05)
+    hold = 1.0
     holder = os.open(f"{socket}.spawn.lock", os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(holder, fcntl.LOCK_EX)  # another client is "spawning" ...
-    asyncio.get_running_loop().call_later(0.3, os.close, holder)  # ... and dies
+    loop = asyncio.get_running_loop()
+    loop.call_later(hold, os.close, holder)  # ... and dies
+    started = loop.time()
     try:
         await _transport.ensure_server(f"unix://{socket}", server_bin="/bin/sh")
         assert len(spawned) == 1
+        assert loop.time() - started >= hold * 0.9  # it waited for the lock
     finally:
         for server in spawned:
             server.stop()
@@ -363,9 +407,13 @@ def test_33_sync_cleanup_failure_does_not_mask_the_callers_error(fake, options, 
         raise RuntimeError("cleanup failed")
 
     monkeypatch.setattr(Session, "close", broken_close)
+    # Thrown INTO the iterator, so its cleanup runs while the caller's error
+    # propagates. (Raising in a for-loop body is not enough: the generator is
+    # finalized later, and a cleanup error there is only an unraisable warning.)
+    it = query_sync("hi", options)
+    next(it)
     with pytest.raises(ValueError, match="mine"):
-        for _ in query_sync("hi", options):
-            raise ValueError("mine")
+        it.throw(ValueError("mine"))
 
 
 def test_permission_mode_matches_the_servers_spelling():
