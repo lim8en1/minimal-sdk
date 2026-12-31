@@ -182,7 +182,8 @@ print(await client.costs.totals(group=group.group_id))
 ```
 
 - **Run groups** collect the sessions of one fan-out: one status
-  (`running|ok|partial|failed`), a title, and plugin options every member
+  (`running|ok|partial|failed`, which the tool running the group sets; or
+  `done`, set by the server when it closes an abandoned group), a title, and plugin options every member
   inherits. `groups.create/get/list/update/delete`; join with
   `Options.group` (a name, an id, or `"new:NAME"`).
 - **Budgets** are cost-tracker's: `Options.budget_usd` per run, a group's

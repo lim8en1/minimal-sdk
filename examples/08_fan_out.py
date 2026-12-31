@@ -56,24 +56,31 @@ async def main() -> None:
             run_options = options(args, project, group=group.group_id, budget_usd=0.25)
             seen: set[str] = set()
             watcher = asyncio.create_task(watch(client, group.group_id, seen))
-            results = await asyncio.gather(*(one_run(client, run_options, q) for q in questions))
-            await asyncio.sleep(0.5)
-            watcher.cancel()
-            for question, result in zip(questions, results, strict=True):
-                outcome = result.stop_reason if result else "no result"
-                print(f"- {question[:50]}...: {outcome}")
-            # The tool that runs a group records its outcome.
-            finished = sum(1 for r in results if r is not None and r.stop_reason == "end_turn")
-            outcome = "ok" if finished == len(results) else "partial" if finished else "failed"
-            await client.groups.update(group.group_id, status=outcome)
-            costs = await client.costs.totals(group=group.group_id)
-            print(f"group spend: ${costs.cost:.5f}{'' if costs.cost_known else ' (at least)'}"
-                  f" over {costs.turns} turns")
-            final = await client.groups.get(group.group_id)
-            print(f"group status: {final.status}, members: {final.member_count}")
-            group_status = final.status
-            if not args.keep:
-                await client.groups.delete(group.group_id)
+            try:
+                results = await asyncio.gather(*(one_run(client, run_options, q)
+                                                 for q in questions))
+                await asyncio.sleep(0.5)  # the last status deltas
+                for question, result in zip(questions, results, strict=True):
+                    outcome = result.stop_reason if result else "no result"
+                    print(f"- {question[:50]}...: {outcome}")
+                # The tool that runs a group records its outcome.
+                finished = sum(1 for r in results
+                               if r is not None and r.stop_reason == "end_turn")
+                outcome = "ok" if finished == len(results) else "partial" if finished else "failed"
+                await client.groups.update(group.group_id, status=outcome)
+                costs = await client.costs.totals(group=group.group_id)
+                print(f"group spend: ${costs.cost:.5f}"
+                      f"{'' if costs.cost_known else ' (at least)'} over {costs.turns} turns")
+                final = await client.groups.get(group.group_id)
+                print(f"group status: {final.status}, members: {final.member_count}")
+                group_status = final.status
+            finally:
+                # Whatever happened above: stop watching, and (unless --keep)
+                # remove the group -- its sandbox is about to be deleted.
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+                if not args.keep:
+                    await client.groups.delete(group.group_id)
         expect(all(r is not None and r.stop_reason == "end_turn" for r in results),
                "every run finished")
         expect("running" in seen, "the status view saw members running")

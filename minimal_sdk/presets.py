@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _paths
-from .tools import Toolset, _check_name
+from .tools import MAX_TOOL_NAME, Toolset, _check_name
 
 # Frontmatter keys the SDK owns: `extra` may not override them (the name must
 # equal the file stem, and the rest is what makes the preset work at all).
@@ -144,10 +144,15 @@ def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
         for key in slice_:
             if key not in ("toolsets", "tools") and not str(key).startswith("//"):
                 raise ValueError(f"plugins: sdk-tools: unknown key {key!r}")
-        for name in slice_.get("toolsets", {}) or {}:
+        for kind in ("toolsets", "tools"):
+            rules = slice_.get(kind)
+            if rules is not None and not isinstance(rules, dict):
+                raise ValueError(f"plugins: sdk-tools {kind} takes a map of "
+                                 f"{{name: mode}}, got {type(rules).__name__}")
+        for name in slice_.get("toolsets") or {}:
             if not str(name).startswith("//"):
                 _check_name("toolset", str(name))
-        for name in slice_.get("tools", {}) or {}:
+        for name in slice_.get("tools") or {}:
             name = str(name)
             if name.startswith("//"):
                 continue
@@ -157,3 +162,6 @@ def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
                                  "sdk__<toolset>__<tool> name (rules match whole names, no globs)")
             _check_name("toolset", parts[1])
             _check_name("tool", parts[2])
+            if len(name) > MAX_TOOL_NAME:
+                raise ValueError(f"plugins: sdk-tools tools {name!r}: over {MAX_TOOL_NAME} "
+                                 "characters, so it can never match a tool")

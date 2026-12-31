@@ -1,7 +1,8 @@
 """Permission callbacks: decide, per call, what the agent may run.
 
-The agent may use bash; the callback allows read-only commands and denies the
-rest with a message the model sees.
+The agent may use bash; the callback allows a few plain read-only commands
+and denies everything else (chains, redirections, other commands) with a
+message the model sees.
 
     uv run python examples/04_permissions.py
 """
@@ -15,29 +16,53 @@ from _common import Sandbox, expect, options, parse_args, show
 
 from minimal_sdk import AgentDefinition, PermissionAllow, PermissionDeny, query
 
-READ_ONLY = {"ls", "cat", "head", "wc", "grep", "find"}
+# A deliberately small allowlist: commands that only read, whatever their
+# flags. (No `find`: -delete/-exec make it a writer. No `sed`, `awk`, `tee`...)
+READ_ONLY = {"ls", "cat", "head", "tail", "wc", "grep"}
+# Anything that chains, redirects, substitutes or pipes makes the first word
+# meaningless as a description of the command: "ls && rm x", "cat a > b".
+SHELL_SYNTAX = set(";&|<>`$()\\\n\r")
 decisions: list[tuple[str, str]] = []
 
 
-def command_of(request) -> list[str]:
-    """The command a bash permission request names ("bash: ls -la" -> [ls, -la])."""
+def command_text(request) -> str:
+    """The command a bash permission request shows ("bash: ls -la" -> "ls -la")."""
     text = request.summary or ""
     for prefix in (f"{request.tool_name}: ", "$ "):
         if text.startswith(prefix):
             text = text[len(prefix):]
-    try:
-        return shlex.split(text)
-    except ValueError:
-        return text.split()
+    return text.strip()
 
 
 def can_use_tool(request) -> PermissionAllow | PermissionDeny:
-    words = command_of(request)
-    if request.tool_name == "bash" and words and words[0] in READ_ONLY:
-        decisions.append(("allow", " ".join(words)))
-        return PermissionAllow()
-    decisions.append(("deny", " ".join(words) or request.tool_name))
-    return PermissionDeny("Only read-only commands are allowed in this session.")
+    """Allow one plain read-only command; deny everything else.
+
+    A permission callback is a policy hook, not a sandbox: it judges what the
+    request shows. So it fails closed: a command the server could not fully
+    name (request.complete is False, e.g. `eval "$X"`), any shell syntax, or a
+    command not on the list is denied. For real isolation, run the server's tools in a
+    sandbox (a container, a VM, a throwaway user).
+    """
+    text = command_text(request)
+    reason = None
+    if request.tool_name != "bash":
+        reason = "only bash is allowed"
+    elif not request.complete:
+        reason = "the server could not name everything this command runs"
+    elif any(ch in SHELL_SYNTAX for ch in text):
+        reason = "shell syntax (chaining, redirection, substitution) is not allowed"
+    else:
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = []
+        if not words or words[0] not in READ_ONLY:
+            reason = "not a read-only command"
+    decisions.append(("deny" if reason else "allow", text or request.tool_name))
+    if reason:
+        return PermissionDeny(f"Denied: {reason}. Only plain read-only commands "
+                              f"({', '.join(sorted(READ_ONLY))}) are allowed here.")
+    return PermissionAllow()
 
 
 async def main() -> None:

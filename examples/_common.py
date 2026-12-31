@@ -4,7 +4,7 @@ Every example takes:
 
   --model PROVIDER/MODEL   the model to run (each example has a sensible default)
   --server TARGET          a server socket/address (default: the local one, started if needed)
-  --keep                   keep the sessions (default: retention "scratch" -- purged at end)
+  --keep                   keep the sessions (retention "keep"; default "scratch" -- purged at end)
 
 and runs in a throwaway sandbox project (a temp dir with a few files), so
 nothing an agent does touches your own work. Each example checks its own
@@ -68,9 +68,9 @@ class Sandbox:
 
 
 def options(args: argparse.Namespace, cwd: Path, **overrides: Any) -> Options:
-    """Options for an example run: its model, the sandbox, scratch retention."""
+    """Options for an example run: its model, the sandbox, scratch (or keep) retention."""
     base: dict[str, Any] = dict(model=args.model, server=args.server, cwd=cwd,
-                                retention=None if args.keep else "scratch")
+                                retention="keep" if args.keep else "scratch")
     base.update(overrides)
     return Options(**base)
 

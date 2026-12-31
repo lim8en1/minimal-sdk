@@ -56,7 +56,8 @@ async def main() -> None:
                         launched.add(message.launched_session_id)
                     if isinstance(message, AssistantMessage):
                         if message.session_id == session.session_id:
-                            report += message.text
+                            if message.text.strip():
+                                report = message.text  # the last one: the combined report
                         elif message.text.strip():
                             child_text += 1
         print(f"\nchildren launched: {len(launched)}")

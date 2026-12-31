@@ -168,6 +168,19 @@ _NOT_REQUIRED = _markers("NotRequired")
 _TYPEDDICT_MARKERS = _REQUIRED + _NOT_REQUIRED
 
 
+def _is_typeddict(hint: Any) -> bool:
+    """typing.is_typeddict does not recognise a typing_extensions.TypedDict
+    (a separate class on every Python version); typing_extensions' own check
+    recognises both."""
+    if typing.is_typeddict(hint):
+        return True
+    try:
+        import typing_extensions
+    except ImportError:
+        return False
+    return bool(typing_extensions.is_typeddict(hint))
+
+
 def _type_schema(hint: Any) -> dict[str, Any]:
     origin = get_origin(hint)
     if origin in _TYPEDDICT_MARKERS:  # TypedDict's Required[T] / NotRequired[T]
@@ -187,9 +200,17 @@ def _type_schema(hint: Any) -> dict[str, Any]:
     if origin is Literal:
         values = list(get_args(hint))
         return {"enum": values}
+    if hint in (list, tuple, set, frozenset):  # bare: an array of anything
+        return {"type": "array"}
     if origin in (list, tuple, set, frozenset):
         args = get_args(hint)
         schema: dict[str, Any] = {"type": "array"}
+        if origin is tuple and args and not (len(args) == 2 and args[1] is Ellipsis):
+            if args == ((),):  # tuple[()]: the empty tuple
+                return {**schema, "maxItems": 0}
+            # tuple[int, str]: fixed length, one schema per position.
+            return {**schema, "prefixItems": [_type_schema(a) for a in args],
+                    "minItems": len(args), "maxItems": len(args)}
         if args and args[0] is not Ellipsis:
             schema["items"] = _type_schema(args[0])
         return schema
@@ -206,12 +227,14 @@ def _type_schema(hint: Any) -> dict[str, Any]:
     if isinstance(hint, type) and issubclass(hint, enum.Enum):
         return {"enum": [m.value for m in hint]}
     if dataclasses.is_dataclass(hint) and isinstance(hint, type):
+        # include_extras: string annotations (`from __future__ import
+        # annotations`) keep their Annotated descriptions.
+        field_hints = typing.get_type_hints(hint, include_extras=True)
         return _object_schema(
-            [(f.name,
-              f.type if not isinstance(f.type, str) else typing.get_type_hints(hint)[f.name],
+            [(f.name, field_hints.get(f.name, Any),
               f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING)
              for f in dataclasses.fields(hint)])
-    if typing.is_typeddict(hint):
+    if _is_typeddict(hint):
         th = typing.get_type_hints(hint, include_extras=True)
         # __required_keys__ cannot see Required/NotRequired when annotations
         # are strings (`from __future__ import annotations`), so the evaluated
@@ -261,6 +284,10 @@ def schema_from_signature(func: Callable[..., Any], hints: dict[str, Any],
                           skip: str | None = None) -> dict[str, Any]:
     fields = []
     for param in inspect.signature(func).parameters.values():
+        if param.kind is param.POSITIONAL_ONLY:
+            # The SDK calls a tool with its arguments as keywords.
+            raise TypeError(f"tool {getattr(func, '__name__', func)!r}: parameter "
+                            f"{param.name!r} is positional-only; tools take keyword arguments")
         if param.name == skip or param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
         hint = hints.get(param.name, Any)
@@ -320,6 +347,9 @@ class ToolHost:
         self._loop_task: asyncio.Task[None] | None = None
         self._calls: dict[str, asyncio.Task[None]] = {}
         self._bound: set[str] = set()
+        # Call tasks the server cancelled (as opposed to a handler raising
+        # CancelledError itself, which is answered as an error).
+        self._cancelled: set[asyncio.Task[Any]] = set()
         self._closing = False
 
     @property
@@ -352,13 +382,9 @@ class ToolHost:
             await asyncio.sleep(0.05)
 
     async def close(self) -> None:
-        self._closing = True
-        calls = list(self._calls.values())
-        for task in calls:
-            task.cancel()
-        # Wait for them: a call finishing later would answer through a client
-        # that has closed (and would reconnect it).
-        await asyncio.gather(*calls, return_exceptions=True)
+        self._closing = True  # from here, pushed calls are ignored
+        # The subscription first: while it runs it can deliver calls, and a
+        # call task started after the snapshot below would outlive close().
         if self._loop_task is not None:
             self._loop_task.cancel()
             try:
@@ -366,6 +392,12 @@ class ToolHost:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             self._loop_task = None
+        calls = list(self._calls.values())
+        for task in calls:
+            task.cancel()
+        # Wait for them: a call finishing later would answer through a client
+        # that has closed (and would reconnect it).
+        await asyncio.gather(*calls, return_exceptions=True)
 
     async def bind(self, session_id: str) -> None:
         if self._failure is not None and self._loop_task is not None and self._loop_task.done():
@@ -450,6 +482,8 @@ class ToolHost:
                     log.warning("minimal_sdk: rebinding %s failed: %s", session_id, error)
             self._ready.set()
         elif kind == "call":
+            if self._closing:
+                return None  # closing: the server fails it when this client goes
             call_id = message["call_id"]
             task = asyncio.create_task(self._serve_call(message), name=f"minimal-tool-{call_id}")
             self._calls[call_id] = task
@@ -457,12 +491,17 @@ class ToolHost:
         elif kind == "cancel":
             running = self._calls.get(message.get("call_id", ""))
             if running is not None:
+                self._cancelled.add(running)
                 running.cancel()
         return None
 
     def _call_done(self, call_id: str) -> Callable[[asyncio.Task[None]], None]:
-        def forget(_task: asyncio.Task[None]) -> None:
-            self._calls.pop(call_id, None)
+        def forget(task: asyncio.Task[None]) -> None:
+            # Only this task's entry: after a reconnect to a restarted server
+            # call ids start over, and a newer call may hold the same id.
+            if self._calls.get(call_id) is task:
+                del self._calls[call_id]
+            self._cancelled.discard(task)
         return forget
 
     async def _serve_call(self, message: dict[str, Any]) -> None:
@@ -477,7 +516,12 @@ class ToolHost:
             try:
                 result = _to_result(await self._invoke(sdk_tool, message))
             except asyncio.CancelledError:
-                return  # the server stopped waiting; no answer is expected
+                if self._closing or asyncio.current_task() in self._cancelled:
+                    raise  # the server cancelled it, or we are closing: no answer
+                # The handler raised CancelledError itself: an error like any
+                # other, or the turn would wait out the call timeout.
+                log.warning("minimal_sdk: tool %s raised CancelledError", sdk_tool.name)
+                result = ToolResult("the tool was cancelled", is_error=True)
             except Exception as error:  # noqa: BLE001 -- user code
                 log.exception("minimal_sdk: tool %s raised", sdk_tool.name)
                 result = ToolResult(f"{type(error).__name__}: {error}", is_error=True)

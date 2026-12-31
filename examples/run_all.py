@@ -3,6 +3,7 @@
     uv run python examples/run_all.py                       # all, default models
     uv run python examples/run_all.py 03 07                 # some
     uv run python examples/run_all.py --model P/M           # one model for all
+    uv run python examples/run_all.py --keep                # keep their sessions
 
 Single-agent examples default to a small fast model; the concurrent ones
 (07 subagents, 08 fan-out) to one that handles parallel requests -- see
@@ -26,9 +27,15 @@ def main() -> int:
     parser.add_argument("only", nargs="*", help="example number prefixes, e.g. 03 07")
     parser.add_argument("--model", help="override every example's model")
     parser.add_argument("--server")
+    parser.add_argument("--keep", action="store_true", help="keep the examples' sessions")
     args = parser.parse_args()
-    examples = sorted(p for p in HERE.glob("[0-9][0-9]_*.py")
-                      if not args.only or p.name[:2] in args.only)
+    available = sorted(HERE.glob("[0-9][0-9]_*.py"))
+    unknown = [n for n in args.only if n not in {p.name[:2] for p in available}]
+    if unknown:
+        print(f"no example numbered {', '.join(unknown)} "
+              f"(have {', '.join(p.name[:2] for p in available)})", file=sys.stderr)
+        return 2
+    examples = [p for p in available if not args.only or p.name[:2] in args.only]
     passed, failed = [], []
     for example in examples:
         cmd = [sys.executable, str(example)]
@@ -36,6 +43,8 @@ def main() -> int:
             cmd += ["--model", args.model]
         if args.server:
             cmd += ["--server", args.server]
+        if args.keep:
+            cmd.append("--keep")
         print(f"=== {example.name}", flush=True)
         start = time.monotonic()
         try:

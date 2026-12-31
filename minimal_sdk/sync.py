@@ -25,7 +25,7 @@ from concurrent.futures import Future
 from typing import Any, Literal, TypeVar
 
 from . import types as t
-from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo
+from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo, ServerInfo
 from .query import query, query_result
 from .session import Session, SessionInfo
 
@@ -52,6 +52,9 @@ class _Loop:
 
     def run(self, coro: Awaitable[T]) -> T:
         if threading.current_thread() is self.thread:
+            close = getattr(coro, "close", None)
+            if close is not None:
+                close()  # never scheduled: no "coroutine was never awaited" warning
             raise RuntimeError("the sync facade cannot be called from its own event loop "
                                "(use the async API inside async callbacks)")
         future: Future[T] = asyncio.run_coroutine_threadsafe(coro, self.loop)  # type: ignore[arg-type]
@@ -125,8 +128,13 @@ class SyncSession:
     def info(self) -> SessionInfo:
         return self._session.info
 
-    def query(self, prompt: str, *, model: str | None = None, agent: Any = None) -> None:
-        _run(self._session.query(prompt, model=model, agent=agent))
+    @property
+    def ended(self) -> bool:
+        return self._session.ended
+
+    def query(self, prompt: str, *, model: str | None = None, agent: Any = None) -> str:
+        """Submit a turn; returns its request id (see Session.query)."""
+        return _run(self._session.query(prompt, model=model, agent=agent))
 
     def receive_response(self) -> Iterator[t.Message]:
         return _Loop.get().iterate(self._session.receive_response())
@@ -152,8 +160,20 @@ class SyncSession:
     def set_permission_mode(self, mode: Any) -> None:
         _run(self._session.set_permission_mode(mode))
 
+    def cancel_queued(self, turn_id: int) -> None:
+        _run(self._session.cancel_queued(turn_id))
+
+    def background_tools(self) -> None:
+        _run(self._session.background_tools())
+
     def rewind(self, target_seq: int) -> None:
         _run(self._session.rewind(target_seq))
+
+    def rewind_step(self) -> None:
+        _run(self._session.rewind_step())
+
+    def redo(self) -> None:
+        _run(self._session.redo())
 
     def messages(self, **kwargs: Any) -> t.MessagePage:
         return _run(self._session.messages(**kwargs))
@@ -221,8 +241,27 @@ class SyncClient:
             return [s async for s in self._client.list_sessions(**kwargs)]
         return _run(collect())
 
-    def delete_session(self, session_id: str) -> None:
-        _run(self._client.delete_session(session_id))
+    def delete_session(self, session_id: str, *, keep_launched: bool = False) -> list[str]:
+        return _run(self._client.delete_session(session_id, keep_launched=keep_launched))
+
+    def attach(self, session_id: str, options: t.Options | None = None) -> SyncSession:
+        return SyncSession(_run(self._client.attach(session_id, options)))
+
+    def get_messages(self, session_id: str, *, limit: int = 0, before_seq: int | None = None,
+                     after_seq: int | None = None) -> t.MessagePage:
+        return _run(self._client.get_messages(session_id, limit=limit, before_seq=before_seq,
+                                              after_seq=after_seq))
+
+    def run_command(self, name: str, *args: str) -> t.CommandResult:
+        return _run(self._client.run_command(name, *args))
+
+    def plugin_subscribe(self, plugin: str, method: str, payload: Any = None) -> Iterator[Any]:
+        return _Loop.get().iterate(self._client.plugin_subscribe(plugin, method, payload))
+
+    @property
+    def server_info(self) -> ServerInfo | None:
+        """The connected server's version, abi tag and pid (None before connect)."""
+        return self._client.server_info
 
     def list_models(self, **kwargs: Any) -> tuple[list[ModelInfo], str]:
         return _run(self._client.list_models(**kwargs))

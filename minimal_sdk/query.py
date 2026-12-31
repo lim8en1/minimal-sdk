@@ -12,7 +12,7 @@ from . import types as t
 from .client import MinimalClient
 from .errors import RunFailed
 from .presets import AgentDefinition
-from .tools import _type_schema
+from .tools import _is_typeddict, _type_schema
 
 
 async def query(prompt: str, options: t.Options | None = None, *,
@@ -29,7 +29,8 @@ async def query(prompt: str, options: t.Options | None = None, *,
     (an AgentDefinition, or a default one) becomes a node whose output_schema
     is built from the type, the model must finish with submit_result, and the
     ResultMessage's `output` is the result as that type. A run that reports
-    failure instead raises RunFailed.
+    failure, or whose result does not fit the type, raises RunFailed; the
+    session is still detached (stored, resumable), as after any finished turn.
 
         async for message in query("What's in this repo?"):
             if isinstance(message, AssistantMessage):
@@ -49,10 +50,19 @@ async def query(prompt: str, options: t.Options | None = None, *,
             async for message in session.receive_response():
                 if (output_type is not None and isinstance(message, t.ResultMessage)
                         and message.session_id == session.session_id):
+                    # The turn is over either way: a failure below detaches
+                    # the session (kept, resumable) instead of terminating it.
                     if message.failure is not None:
+                        finished = True
                         raise RunFailed(message.failure)
                     if message.result is not None:
-                        message.output = build_output(output_type, message.result)
+                        try:
+                            message.output = build_output(output_type, message.result)
+                        except (TypeError, ValueError) as error:
+                            finished = True
+                            raise RunFailed(
+                                f"the run's result does not fit {_type_name(output_type)}: "
+                                f"{error}") from error
                 yield message
             finished = True
         finally:
@@ -90,30 +100,44 @@ def _node_agent(agent: Any, output_type: Any) -> AgentDefinition:
                      "a named preset's output schema is fixed in its file")
 
 
+def _type_name(output_type: Any) -> str:
+    return getattr(output_type, "__name__", repr(output_type))
+
+
+def _is_object_type(output_type: Any) -> bool:
+    """A bare dataclass or TypedDict class (not Optional[...] or Annotated[...])."""
+    return ((dataclasses.is_dataclass(output_type) and isinstance(output_type, type))
+            or _is_typeddict(output_type))
+
+
 def output_schema_for(output_type: Any) -> dict[str, Any]:
     """The JSON schema for a dataclass or TypedDict (as tools build theirs)."""
-    schema = _type_schema(output_type)
-    if schema.get("type") != "object":
-        raise TypeError(f"output_type must be a dataclass or TypedDict, got {output_type!r}")
-    return schema
+    if not _is_object_type(output_type):
+        raise TypeError(f"output_type must be a dataclass or TypedDict class, "
+                        f"got {output_type!r}")
+    return _type_schema(output_type)
 
 
 def build_output(output_type: Any, value: Any) -> Any:
     """Turn a node's JSON result into `output_type` (dataclasses nested; a
-    TypedDict stays a dict)."""
-    if dataclasses.is_dataclass(output_type) and isinstance(value, dict):
+    TypedDict stays a dict). Raises TypeError when the value does not fit:
+    not a JSON object, or a dataclass's required field missing."""
+    if not isinstance(value, dict):
+        raise TypeError(f"expected a JSON object, got {type(value).__name__}: "
+                        f"{str(value)[:200]!r}")
+    if dataclasses.is_dataclass(output_type) and isinstance(output_type, type):
         hints = typing.get_type_hints(output_type)
         kwargs = {}
         for f in dataclasses.fields(output_type):
             if f.name in value:
                 kwargs[f.name] = _build_field(hints.get(f.name, Any), value[f.name])
-        return typing.cast(Any, output_type)(**kwargs)
+        return typing.cast(Any, output_type)(**kwargs)  # TypeError if a field is missing
     return value
 
 
 def _build_field(hint: Any, value: Any) -> Any:
     origin = typing.get_origin(hint)
-    if dataclasses.is_dataclass(hint):
+    if dataclasses.is_dataclass(hint) and isinstance(hint, type):
         return build_output(hint, value)
     if origin in (list, tuple, set) and isinstance(value, list):
         args = typing.get_args(hint)
