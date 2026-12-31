@@ -254,3 +254,18 @@ async def test_agent_definition_needs_served_toolsets(fake, options, tmp_path, m
         name = fake.service.create_requests[-1].agent_preset
         assert name.startswith("sdk-") and (tmp_path / "agents" / f"{name}.md").exists()
         await session.close("detach")
+
+
+async def test_watching_never_binds_but_promoting_does(fake, options):
+    # Watching must not take a session's tool calls away from its driver; a
+    # promoted watcher drives it, so its calls route here like any attach.
+    fake.service.sdk_tools.enabled = True
+    options.toolsets = [CALC]
+    tools = fake.service.sdk_tools
+    async with MinimalClient(options) as client:
+        watched = await client.watch("live-w")
+        await asyncio.sleep(0.05)
+        assert ("tok1", "live-w") not in tools.binds
+        await watched.promote()
+        assert ("tok1", "live-w") in tools.binds
+        await watched.close("detach")

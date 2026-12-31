@@ -344,6 +344,9 @@ class Session:
             await self._main.write(pb.ClientEvent(attach=pb.Attach(mode=pb.Attach.DRIVER)))
             self._observer = False
             self.role = Role.GUEST
+            # A driver's SDK tool calls route here, as for any attached session
+            # (a watcher never binds: watching must not take calls away).
+            await self._client._session_attached(self.session_id)
         return self
 
     async def set_model(self, model: str) -> t.CommandResult:
