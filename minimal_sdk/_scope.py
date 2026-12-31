@@ -278,6 +278,33 @@ class OwnTurnScope:
         self._wake_owed = False
         self._foreign_wake_owed = False
 
+    def repair_ambient(self, resync: pb.ResyncRequiredEvent) -> None:
+        """Re-derive an AMBIENT scope's turn state after a gap.
+
+        Not part of the C++ port: its scopes are all submitted, and _repair
+        leaves an unsubmitted one alone. The SDK's ambient scope (what a
+        session of ours does outside any submission) is never submitted, so
+        without this a gap that swallowed another client's TurnStarted left
+        that turn looking like ours -- its prompts answered, its runs
+        attached. Rebuilt from the snapshot as _repair's settled branch does:
+        a turn in flight is ours only as a wake our own outstanding work
+        explains; any other running turn is another client's.
+        """
+        if self._submitted or resync.reason == "late_attach":
+            return  # a submitted scope repairs itself; late_attach is observe()'s
+        self._unclaimed_starts.clear()
+        running = resync.HasField("turn_in_flight") and resync.turn_in_flight
+        own_out = self._wake_owed or bool(self._own_tasks) or bool(self._own_waiting)
+        foreign_out = (self._foreign_wake_owed or bool(self._foreign_tasks)
+                       or bool(self._foreign_waiting))
+        self.in_turn = (running and self.own_done and resync.running_turn_id == 0
+                        and (own_out or (self._owner and not foreign_out)))
+        self._wake_turn = self.in_turn
+        self._other_turn = running and not self.in_turn
+        self._error_in_turn = False
+        self._wake_owed = False
+        self._foreign_wake_owed = False
+
 
 @dataclass
 class Submission:

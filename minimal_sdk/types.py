@@ -272,6 +272,17 @@ class BackgroundTask:
 
 @dataclass
 class ErrorEvent:
+    """An error on a session's stream.
+
+    category: the server's provider-error category, lowercased --
+    "unspecified", "transport", "rate_limit", "server_error", "auth_error",
+    "request_error", "parse_error" (LlmErrorCategory) -- or one the SDK
+    raises itself: "sdk" (it could not handle an event, attach a launched
+    run, or route its tool calls) and "transport" also for a stream that
+    failed under the SDK (message "stream failed: ..."). A plugin's stop
+    sets plugin/code; a refused submission sets request_id.
+    """
+
     session_id: str
     message: str
     category: str = "unspecified"

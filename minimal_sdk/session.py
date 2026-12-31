@@ -157,7 +157,9 @@ class _Stream:
         self._call: Any = None
         self._outbox: asyncio.Queue[Any] = asyncio.Queue()
         self._half_closed = False
+        self._writer_gone = False  # the writer exited: nothing more can be sent
         self.detached = False  # a child that started detached work: follow it to its settle
+        self.errors: list[str] = []  # a child's ErrorEvents, for its turn's ResultMessage
         self.writer: asyncio.Task[None] | None = None
         self.reader: asyncio.Task[None] | None = None
 
@@ -175,7 +177,8 @@ class _Stream:
 
     async def write(self, event: pb.ClientEvent) -> None:
         """Send one event; SessionEnded if the stream is closed or finished."""
-        if self._half_closed or self._call is None or self._call.done():
+        if (self._half_closed or self._writer_gone or self._call is None
+                or self._call.done()):
             raise SessionEnded(f"the stream for session {self.session_id} is closed")
         event.session_id = self.session_id
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -185,35 +188,57 @@ class _Stream:
         await asyncio.shield(future)
 
     async def _write_loop(self) -> None:
-        while True:
-            item = await self._outbox.get()
-            if item is None:
+        current: asyncio.Future[None] | None = None
+        try:
+            while True:
+                item = await self._outbox.get()
+                if item is None:
+                    try:
+                        await self._call.done_writing()
+                    except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError):
+                        pass
+                    return
+                event, current = item
                 try:
-                    await self._call.done_writing()
-                except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError):
-                    pass
-                return
-            event, future = item
-            try:
-                await self._call.write(event)
-            except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError) as error:
-                if not future.done():
-                    future.set_exception(SessionEnded(
-                        f"the stream for session {self.session_id} is closed ({error})"))
-                continue
-            if not future.done():
-                future.set_result(None)
+                    await self._call.write(event)
+                except (grpc.aio.AioRpcError, asyncio.InvalidStateError, RuntimeError) as error:
+                    if not current.done():
+                        current.set_exception(SessionEnded(
+                            f"the stream for session {self.session_id} is closed ({error})"))
+                    current = None
+                    continue
+                if not current.done():
+                    current.set_result(None)
+                current = None
+        finally:
+            # However the writer ends -- half-closed, cancelled after
+            # DRAIN_TIMEOUT, or killed by an error -- no caller may be left
+            # waiting on a write that will never happen.
+            self._writer_gone = True
+            gone = SessionEnded(f"the stream for session {self.session_id} is closed")
+            if current is not None and not current.done():
+                current.set_exception(gone)
+            while not self._outbox.empty():
+                queued = self._outbox.get_nowait()
+                if queued is not None and not queued[1].done():
+                    queued[1].set_exception(gone)
 
     async def half_close(self) -> None:
         if self._half_closed or self._call is None:
             return
         self._half_closed = True
         self._outbox.put_nowait(None)
-        if self.writer is not None and self.writer is not asyncio.current_task():
+        writer = self.writer
+        # A writer already gone (cancelled, or killed by an error) has
+        # nothing left to flush: awaiting it would re-raise its end here.
+        if writer is not None and writer is not asyncio.current_task() and not writer.done():
             try:
-                await asyncio.wait_for(asyncio.shield(self.writer), DRAIN_TIMEOUT)
+                await asyncio.wait_for(asyncio.shield(writer), DRAIN_TIMEOUT)
             except asyncio.TimeoutError:
-                self.writer.cancel()
+                writer.cancel()
+            except asyncio.CancelledError:
+                if not writer.cancelled():
+                    raise  # we were cancelled, not the writer
 
     async def close(self, mode: Any) -> None:
         """Optionally send EndSession, half-close, then drain the read side to EOF."""
@@ -301,7 +326,9 @@ class Session:
         # Keyed by (session id, request id): the server numbers prompts PER
         # SESSION ("perm-1"), so a parent and its subagent can reuse an id.
         self._pending: dict[tuple[str, str], asyncio.Task[None]] = {}
-        self._turn_errors: list[str] = []
+        # ErrorEvents per owner (a submission's request id; "" = ambient), so
+        # a ResultMessage carries its own turn's errors and no one else's.
+        self._turn_errors: dict[str, list[str]] = {}
         # This client's submissions, oldest first, until their response is read.
         self._subs: collections.OrderedDict[str, Submission] = collections.OrderedDict()
         # What happens outside any submission: on a session of ours, events
@@ -414,22 +441,31 @@ class Session:
 
     def _submit(self, kind: str) -> Submission:
         self._prune_submissions()
-        sub = Submission.new(kind, self.role)
+        # A command is scoped as the session's owner whatever this client's
+        # role, as the reference client's RunCommand: the prompts it raises
+        # outside any turn are its own, and a guest's command must get them
+        # answered. Another client's running turn still marks its events
+        # foreign (the scope's other-turn state), so those never are.
+        sub = Submission.new(kind, self.role if kind == "turn" else Role.OWNER)
         self._subs[sub.request_id] = sub
         return sub
+
+    def _drop_sub(self, request_id: str) -> None:
+        self._subs.pop(request_id, None)
+        self._turn_errors.pop(request_id, None)
 
     async def _send_submission(self, sub: Submission, event: pb.ClientEvent) -> None:
         try:
             await self._write(event)
         except BaseException:
-            self._subs.pop(sub.request_id, None)
+            self._drop_sub(sub.request_id)
             raise
 
     def _prune_submissions(self) -> None:
         settled = [rid for rid, sub in self._subs.items() if sub.done]
         excess = len(settled) - MAX_SETTLED_SUBMISSIONS
         for rid in settled[:max(excess, 0)]:
-            del self._subs[rid]
+            self._drop_sub(rid)
 
     async def interrupt(self, *, include_queued: bool = False) -> None:
         """Cancel this client's current turn, wherever it is.
@@ -529,6 +565,11 @@ class Session:
         deferred: list[Any] = []
         try:
             while True:
+                # Over with nothing of it left to read (another reader --
+                # receive_messages() -- took its last entries): end, don't
+                # wait for an entry that will never come.
+                if self._sub_finished(sub, None):
+                    return
                 entry = await self._next()
                 if entry is _END:
                     self._held.appendleft(_END)
@@ -537,6 +578,9 @@ class Session:
                     if any(rid in self._subs for rid in entry.owners):
                         deferred.append(entry)  # a later submission's: kept for it
                     continue
+                rest = self._rest(entry, sub)
+                if rest is not None:
+                    deferred.append(rest)  # shared (one SessionIdle ends two): theirs too
                 item = entry.item
                 if isinstance(item, t.SessionIdle) and item.session_id == self.session_id:
                     async for child_item in self._settle_children(sub):
@@ -548,9 +592,15 @@ class Session:
             for entry in reversed(deferred):
                 self._held.appendleft(entry)
             if sub.done or self._ended:
-                self._subs.pop(sub.request_id, None)
+                self._drop_sub(sub.request_id)
 
-    def _sub_finished(self, sub: Submission, entry: _Entry) -> bool:
+    def _rest(self, entry: _Entry, sub: Submission) -> _Entry | None:
+        """What of a shared entry is left for this client's other submissions."""
+        others = frozenset(rid for rid in entry.owners
+                           if rid != sub.request_id and rid in self._subs)
+        return _Entry(entry.item, others) if others else None
+
+    def _sub_finished(self, sub: Submission, entry: _Entry | None) -> bool:
         if not sub.done:
             return False
         # Done: but its last entries may still be queued behind this one.
@@ -570,8 +620,8 @@ class Session:
         return True
 
     @staticmethod
-    def _refusal_message(entry: _Entry) -> str:
-        item = entry.item
+    def _refusal_message(entry: _Entry | None) -> str:
+        item = entry.item if entry is not None else None
         return item.message if isinstance(item, t.ErrorEvent) else "the server refused the turn"
 
     async def _receive_unscoped(self) -> AsyncIterator[t.Message]:
@@ -593,15 +643,24 @@ class Session:
                    if c.reader is not None and sub.owns_run(sid)]
         if readers:
             await asyncio.wait(readers, timeout=DRAIN_TIMEOUT)
+        # Sorted with no yield in between, and everything kept goes back
+        # first: a reader that stops while the children's output is being
+        # yielded loses none of the other submissions' entries.
+        mine: list[Any] = []
         keep: list[Any] = []
         while not self._queue.empty():
             entry = self._queue.get_nowait()
             if (entry is not _END and sub.request_id in entry.owners
                     and entry.item.session_id != self.session_id):
-                yield entry.item
+                mine.append(entry.item)
+                rest = self._rest(entry, sub)
+                if rest is not None:
+                    keep.append(rest)
             else:
                 keep.append(entry)
         self._held.extend(keep)
+        for item in mine:
+            yield item
 
     async def set_retention(self, retention_class: str) -> SessionInfo:
         """Change this session's retention class ("" = back to its default)."""
@@ -625,9 +684,7 @@ class Session:
         self._closed = True
         if self._observer:
             mode = "detach"
-        for waiter in self._result_waiters.values():
-            if not waiter.done():
-                waiter.set_exception(SessionEnded("the session was closed"))
+        self._fail_waiters("the session was closed")
         end_mode = pb.EndSession.TERMINATE if mode == "terminate" else pb.EndSession.DETACH
         children = list(self._children)
         try:
@@ -654,11 +711,24 @@ class Session:
         self._queue.put_nowait(_Entry(item, owners))
 
     def _stream_finished(self, stream: _Stream) -> None:
+        # Its prompts can no longer be answered: an answer in flight (a
+        # callback waiting on a human) is abandoned, not left to run on.
+        for key in [k for k in self._pending if k[0] == stream.session_id]:
+            task = self._pending.pop(key)
+            task.cancel()
         if stream.child:
             self._children.pop(stream.session_id, None)
             return
         self._ended = True
+        # A switch waiting for its CommandResult gets none now -- clean EOF,
+        # transport failure or close, with or without a SessionEnded first.
+        self._fail_waiters("the session's stream ended")
         self._queue.put_nowait(_END)
+
+    def _fail_waiters(self, why: str) -> None:
+        for waiter in self._result_waiters.values():
+            if not waiter.done():
+                waiter.set_exception(SessionEnded(why))
 
     def _spawn(self, coro: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coro)
@@ -674,6 +744,8 @@ class Session:
         # Every submission (and the ambient scope) folds every event, in order.
         owners = frozenset(sub.request_id for sub in list(self._subs.values()) if sub.observe(ev))
         ambient = self._ambient.observe(ev)
+        if kind == "resync_required":
+            self._ambient.repair_ambient(ev.resync_required)
         ours = bool(owners) or ambient
 
         if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
@@ -693,11 +765,24 @@ class Session:
         try:
             items = _convert.server_event(ev, stream.assembler,
                                           partial=self.options.include_partial_messages)
+            # Per owner: a ResultMessage takes its own turn's errors only.
+            # A refusal (ErrorEvent naming a request) has no turn, so never
+            # a result to land on: it is the refused submission's to raise.
+            # Ambient errors count only inside an ambient turn (a wake of
+            # ours): one outside any turn has no result to belong to.
+            ambient_key = frozenset({""}) if ambient else frozenset()
+            error_keys = owners or (ambient_key if self._ambient.in_turn else frozenset())
             for item in items:
-                if isinstance(item, t.ErrorEvent) and owners:
-                    self._turn_errors.append(item.message)
-                if isinstance(item, t.ResultMessage) and owners:
-                    item.errors, self._turn_errors = self._turn_errors, []
+                if isinstance(item, t.ErrorEvent) and not item.request_id:
+                    for key in error_keys:
+                        self._turn_errors.setdefault(key, []).append(item.message)
+                if isinstance(item, t.ResultMessage):
+                    errors: list[str] = []
+                    for key in sorted(owners or ambient_key):
+                        for message in self._turn_errors.pop(key, []):
+                            if message not in errors:
+                                errors.append(message)
+                    item.errors = errors
                 self._enqueue(item, owners)
         finally:
             # After the launch is queued (its output must not precede it), and
@@ -710,9 +795,7 @@ class Session:
             # A client obligation: an open stream counts as attached and
             # holds the server up. Half-close; the reader drains to EOF.
             self._spawn(self._main.half_close())
-            for waiter in self._result_waiters.values():
-                if not waiter.done():
-                    waiter.set_exception(SessionEnded("the session ended"))
+            self._fail_waiters("the session ended")
         for sub in list(self._subs.values()):
             if sub.cancel_wanted:
                 await self._send_pending_cancel(sub)
@@ -740,6 +823,10 @@ class Session:
                                if sub.owns_run(stream.session_id))
             for item in _convert.server_event(ev, stream.assembler,
                                               partial=self.options.include_partial_messages):
+                if isinstance(item, t.ErrorEvent) and not item.request_id:
+                    stream.errors.append(item.message)
+                if isinstance(item, t.ResultMessage):
+                    item.errors, stream.errors = stream.errors, []
                 self._enqueue(item, owners)
         if kind == "session_launched" and ev.session_launched.owned and not unit_launch:
             await self._attach_child(ev.session_launched.session_id)
@@ -760,11 +847,18 @@ class Session:
         self._children[child_id] = child
         try:
             await child.open()
-        except (grpc.aio.AioRpcError, SessionEnded) as error:
+        except BaseException as error:
+            # Any failure -- not only gRPC's -- leaves no half-registered
+            # child behind, and a later announcement of it may try again.
             self._children.pop(child_id, None)
+            self._attached.discard(child_id)
+            if not isinstance(error, Exception):
+                raise  # cancelled: cleaned up, nothing to report
+            category = ("transport" if isinstance(error, (grpc.aio.AioRpcError, SessionEnded))
+                        else "sdk")
             self._enqueue(t.ErrorEvent(self.session_id,
                                        f"could not attach launched run {child_id}: {error}",
-                                       "transport"), owners)
+                                       category), owners)
             return
         try:
             await self._client._session_attached(child_id, parent=self.session_id)

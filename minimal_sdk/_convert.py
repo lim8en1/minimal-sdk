@@ -102,7 +102,8 @@ class Assembler:
     """Rebuilds AssistantMessages from one session's StreamEvents.
 
     Blocks are keyed by block_index; tool-input JSON fragments are
-    concatenated and parsed at content_block_stop.
+    concatenated and parsed when the message is flushed (its message_stop,
+    the next message_start, or the turn's end), never at content_block_stop.
     """
 
     def __init__(self, session_id: str) -> None:
@@ -244,6 +245,9 @@ def server_event(
         state = enum_name(pb.BackgroundTaskEvent.State, b.state, "")
         out.append(t.BackgroundTask(sid, b.tool_use_id, b.tool_name, b.command, state))
     elif kind == "session_rewound":
+        # Clears any streaming state (the proto's contract): deltas from
+        # before the rewind must never surface as a message after it.
+        assembler.discard()
         r = ev.session_rewound
         out.append(t.SessionRewound(sid, r.truncated_to_seq, r.active_last_seq))
     elif kind == "session_ended":
