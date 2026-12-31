@@ -14,12 +14,15 @@ message TextBlock {
 
 message ThinkingBlock {
   string text = 1;
-  // Populated by provider-anthropic (signature_delta); required to replay a
-  // thinking block to the API. Clients render only `text`.
-  optional string signature = 2;
-  // Anthropic's redacted_thinking payload, replayed verbatim; carries no
-  // text and no signature.
-  optional string data = 3;
+  // A provider's replay record of the reasoning (a signature, a redacted
+  // blob) used to ride here as named fields. It is server-side state in a
+  // shape only that provider reads, so it stays off the wire.
+  reserved 2, 3;
+  reserved "signature", "data";
+  // No text, but the server holds a provider's record of the reasoning
+  // (redacted, encrypted or omitted from display): there was reasoning, and
+  // nothing readable to show of it. A client may render a placeholder.
+  bool redacted = 4;
 }
 
 message ToolUseBlock {
@@ -93,7 +96,7 @@ enum StopReason {
   // mid-stream (a model stuck repeating itself), a round guard stopped it
   // between tool rounds (the same calls getting the same results), or a round
   // gate refused the next request (a budget reached). An ErrorEvent carrying
-  // the plugin and its reason precedes it; `minimal -p` exits 8.
+  // the plugin and its reason precedes it; `minimal run` exits 8.
   STOP_REASON_GUARDED = 10;
 }
 
@@ -221,4 +224,15 @@ message ErrorEvent {
   string message = 2;
   optional int32 http_status = 3;
   bool is_retryable = 4;
+  // Set on the error announcing that a plugin stopped the turn (the one
+  // before a STOP_REASON_GUARDED TurnCompletedEvent): the plugin, and its
+  // stop code -- a stable id the plugin owns for why, empty when it gave
+  // none or gave a malformed one (core drops it). `message` is prose for a
+  // person; scripts match on these.
+  string plugin = 5;
+  string code = 6;
+  // The submission this error refuses (UserChatTurn.request_id): a turn the
+  // session did not accept, or one an observer's stream sent. Empty for
+  // every other error.
+  string request_id = 7;
 }

@@ -19,7 +19,10 @@ asyncio.run(main())
 ```
 
 The SDK talks to the local minimal server over gRPC, the same protocol the
-`minimal` TUI and `minimal -p` use. If no server is running, the SDK starts one.
+`minimal` TUI and `minimal run` use, and needs **minimal 1.2 or later**. If no
+server is running, the SDK starts one, and the client holds the server's
+`Presence` stream while it is connected (the server exits soon after its last
+client leaves).
 It finds the binary in this order: `server_bin=`, then `$MINIMAL_SERVER_BIN`,
 then `minimal-server` on `PATH`.
 
@@ -45,16 +48,28 @@ async with MinimalClient(options) as client:
             print(message)
 ```
 
-- **`receive_response()`** yields items up to the turn's `ResultMessage`. If
-  the turn started subagents or background work, it keeps reading until the
-  session is idle, as `minimal -p` does.
+- **`receive_response()`** yields this client's turn, up to its
+  `ResultMessage`. If the turn started launched runs (subagents) or
+  background work, it keeps reading, through the wake turns that work causes,
+  until the session is idle, as `minimal run` does. It raises `TurnRefused`
+  if the server refused the turn (an unknown model, say), `TurnWithdrawn` if
+  another client withdrew it while queued, and `EventsLost` if a gap in the
+  stream swallowed part of it (the transcript, `messages()`, has it all).
 - **Item types.** Items are `AssistantMessage` (assembled from the stream),
-  `ResultMessage`, and events such as `ToolExecution`, `SubagentStarted`,
+  `ResultMessage`, and events such as `ToolExecution`, `SessionLaunched`,
   `ErrorEvent`, `Compaction` and `SessionIdle`. With
   `include_partial_messages=True` you also get the raw `StreamEvent` deltas.
-- **Subagents.** Subagent children are attached automatically, as the
-  protocol requires. Their output arrives in the same iterator, tagged with
-  the child's `session_id`. Set `include_subagent_messages=False` to hide it.
+- **Launched runs (subagents).** A run a turn of yours launches and owns is
+  attached automatically; its output arrives in the same iterator, tagged
+  with the child's `session_id`. Set `include_subagent_messages=False` to
+  hide it. A run that is not owned (one a tool's process started) has a
+  client of its own and is not followed.
+- **Shared sessions.** Several clients can drive one session (`resume()` on
+  a session another client has open joins it). Each `query()` carries its
+  own request id, so `receive_response()` ends on *your* turn only, another
+  client's prompts are left to that client, and `interrupt()` cancels your
+  turn by its id, never someone else's. `receive_messages()` still shows
+  everything the session does.
 - **Permissions.** Without `can_use_tool`, sessions run in `allow_only` mode:
   every "ask" becomes a deny, because no human is attached. You can also set
   `permission_mode="bypass"`.
@@ -63,7 +78,8 @@ async with MinimalClient(options) as client:
   round gates. A turn a guard or budget stops ends with `stop_reason ==
   "guarded"`. A provider retry arrives as a `Notice` with `retry` set; the SDK
   drops the failed attempt's unfinished message itself.
-- **Other session controls:** `session.interrupt()`, `set_paused()`,
+- **Other session controls:** `session.interrupt()` (this client's turn;
+  `include_queued` drops only the turns this stream queued), `set_paused()`,
   `rewind(seq)`, `command("compact")`, `messages()` (the stored transcript).
 - **Client calls:** `client.resume(id)`, `client.fork(id, model=...)`,
   `client.list_sessions()`, `list_models()`, `list_agents()`, and

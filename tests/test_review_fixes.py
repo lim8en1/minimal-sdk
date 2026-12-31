@@ -39,7 +39,7 @@ from minimal_sdk import _transport
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 from minimal_sdk.session import Session
 
-from .fake_server import FakeServer, FakeStream, text_reply, turn_completed
+from .fake_server import FakeServer, FakeStream, text_reply, turn_completed, launched
 
 
 def on_fake(fake, coro):
@@ -65,7 +65,7 @@ async def test_2_failed_connect_leaves_nothing_behind_and_can_retry(fake, option
     client = MinimalClient(options)
     with pytest.raises(VersionMismatch):
         await client.connect()
-    assert client._channel is None and client._stub is None and client._ping_task is None
+    assert client._channel is None and client._stub is None and client._presence_task is None
     fake.service.server_info_status = None
     await client.connect()
     assert client.server_info is not None
@@ -130,7 +130,8 @@ async def test_9_an_unknown_enum_value_does_not_end_the_stream(fake, options):
         await session.query("x")
         items = await collect(session.receive_response())
         await session.close("detach")
-    assert any(isinstance(i, BackgroundTask) and i.state == "unspecified" for i in items)
+    # (The task event itself names no task of this turn's, so it is not in the
+    # response -- what matters is that the stream survived it.)
     assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["still here"]
     assert isinstance(items[-1], ResultMessage)
 
@@ -181,7 +182,7 @@ async def test_12_a_child_binding_failure_is_reported_not_fatal(fake, options):
 
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(child_session_id="kid"))
+        await stream.send(**launched("kid"))
         await asyncio.sleep(0.2)
         await stream.send_all(text_reply("parent finished"))
         await stream.send(**turn_completed())

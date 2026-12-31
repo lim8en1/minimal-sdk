@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
+import time
 import json
 import os
 import shlex
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator
 
 import grpc
 
@@ -16,15 +18,18 @@ from . import _convert, _paths, _transport
 from . import types as t
 from ._proto.minimal.v1 import session_service_pb2 as pb
 from ._proto.minimal.v1 import session_service_pb2_grpc as pb_grpc
-from .errors import AlreadyExists, MinimalError, from_rpc
+from .errors import AlreadyExists, MinimalError, ServerUnavailable, from_rpc
 from .presets import AgentDefinition
+from ._scope import Role
 from .session import RUN_MODES, Session, SessionInfo, run_mode_for
 from .tools import ToolHost, Toolset
+
+log = logging.getLogger("minimal_sdk")
 
 UNARY_TIMEOUT = 2.0
 CREATE_TIMEOUT = 5.0
 PLUGIN_CALL_TIMEOUT = 5.0
-PING_INTERVAL = 2.0
+CONNECT_TIMEOUT = 5.0  # kChannelConnectTimeout
 
 
 @dataclasses.dataclass
@@ -53,10 +58,22 @@ class CommandInfo:
     name: str
     summary: str
     kind: str
-    read_only: bool
+    runs_beside_turn: bool  # answers while a turn is in flight (scheduling only)
     requires_session: bool
     # The arguments may carry a credential: never persist the command line.
     sensitive_args: bool = False
+
+
+def _enum_value(enum: Any, prefix: str, name: str) -> int:
+    try:
+        return enum.Value(prefix + name.upper())
+    except ValueError:
+        raise ValueError(f"unknown value {name!r}") from None
+
+
+def _origin(options: t.Options) -> int:
+    return {"headless": pb.SESSION_ORIGIN_HEADLESS,
+            "interactive": pb.SESSION_ORIGIN_INTERACTIVE}[options.origin]
 
 
 def _run_limits(options: t.Options) -> dict[str, Any]:
@@ -102,8 +119,8 @@ class MinimalClient:
         self.server_info: ServerInfo | None = None
         self._channel: grpc.aio.Channel | None = None
         self._stub: pb_grpc.SessionServiceStub = None  # type: ignore[assignment]
-        self._open_streams = 0
-        self._ping_task: asyncio.Task[None] | None = None
+        self._presence: Any = None  # the held Presence call
+        self._presence_task: asyncio.Task[None] | None = None
         self._sessions: list[Session] = []
         self.tool_host: ToolHost | None = None
         self._connect_lock = asyncio.Lock()
@@ -111,21 +128,45 @@ class MinimalClient:
     # --- connection -----------------------------------------------------------
 
     async def connect(self) -> MinimalClient:
-        """Connect (starting a local server if allowed). Idempotent and all-or-nothing:
-        a failure leaves the client unconnected, and a later call retries."""
+        """Connect (starting a local server if allowed) and hold the server.
+
+        As the 1.2 client does: reach or spawn a server, hold its Presence
+        stream for the client's lifetime (the server stays up while a client
+        holds it), then check its build. A server that is shutting down hands
+        over to the next one (at most twice). Idempotent and all-or-nothing:
+        a failure leaves the client unconnected, and a later call retries.
+        """
         async with self._connect_lock:
             if self._channel is not None:
                 return self
             toolsets = self._served_toolsets(self.options)  # validate before any I/O
-            await _transport.ensure_server(self.target, autospawn=self.options.autospawn,
-                                           server_bin=self.options.server_bin)
-            self._channel = _transport.make_channel(self.target)
-            self._stub = pb_grpc.SessionServiceStub(self._channel)
+            budget_end = asyncio.get_running_loop().time() + _transport.STARTUP_TIMEOUT
+            for handovers in range(_transport.MAX_HANDOVERS + 1):
+                spawned = await _transport.ensure_server(
+                    self.target, autospawn=self.options.autospawn,
+                    server_bin=self.options.server_bin)
+                self._channel = _transport.make_channel(self.target)
+                self._stub = pb_grpc.SessionServiceStub(self._channel)
+                try:
+                    self._presence = await _transport.hold_presence(self._stub)
+                    break
+                except _transport.ServerDraining as draining:
+                    await self._drop_channel()
+                    if spawned or handovers == _transport.MAX_HANDOVERS:
+                        raise ServerUnavailable(
+                            f"the server at {self.target} turned this client away "
+                            f"({draining or 'shutting down'})") from None
+                    await _transport.wait_for_next_server(
+                        self.target, time.monotonic()
+                        + max(0.0, budget_end - asyncio.get_running_loop().time()))
+                except BaseException:
+                    await self._drop_channel()
+                    raise
             try:
+                self._presence_task = asyncio.create_task(self._hold(), name="minimal-presence")
                 info = await _transport.check_server(self._stub)
                 if info is not None:
                     self.server_info = ServerInfo(info.version, info.abi_tag, info.pid)
-                self._ping_task = asyncio.create_task(self._ping_loop(), name="minimal-ping")
                 if toolsets:
                     self.tool_host = ToolHost(self, toolsets)
                     await self.tool_host.start()
@@ -134,6 +175,31 @@ class MinimalClient:
                 await self.close()
                 raise
         return self
+
+    async def _hold(self) -> None:
+        """Keep reading Presence; its end means the server went away."""
+        try:
+            while True:
+                event = await self._presence.read()
+                if event is grpc.aio.EOF:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except grpc.aio.AioRpcError as error:
+            if error.code() == grpc.StatusCode.CANCELLED:
+                return
+            log.warning("minimal_sdk: lost the server's presence stream: %s", error.details())
+            return
+        log.warning("minimal_sdk: the server ended this client's presence")
+
+    async def _drop_channel(self) -> None:
+        if self._presence is not None:
+            self._presence.cancel()
+            self._presence = None
+        if self._channel is not None:
+            channel, self._channel = self._channel, None
+            self._stub = None  # type: ignore[assignment]
+            await channel.close()
 
     @staticmethod
     def _served_toolsets(options: t.Options) -> list[Toolset]:
@@ -187,14 +253,11 @@ class MinimalClient:
                 host, self.tool_host = self.tool_host, None
                 await host.close()
         finally:
-            if self._ping_task is not None:
-                task, self._ping_task = self._ping_task, None
+            if self._presence_task is not None:
+                task, self._presence_task = self._presence_task, None
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            if self._channel is not None:
-                channel, self._channel = self._channel, None
-                self._stub = None  # type: ignore[assignment]
-                await channel.close()
+            await self._drop_channel()
         for result in results:
             if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                 raise result
@@ -204,23 +267,6 @@ class MinimalClient:
 
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
-
-    async def _ping_loop(self) -> None:
-        # Presence heartbeat: only needed while we hold no stream, so the
-        # server's idle reaper does not take "no attached streams" for "nobody here".
-        while True:
-            await asyncio.sleep(PING_INTERVAL)
-            if self._open_streams == 0:
-                try:
-                    await self._stub.Ping(pb.PingRequest(), timeout=1.0)
-                except Exception:  # noqa: BLE001 -- a heartbeat never takes the client down
-                    pass
-
-    def _stream_opened(self) -> None:
-        self._open_streams += 1
-
-    def _stream_closed(self) -> None:
-        self._open_streams = max(0, self._open_streams - 1)
 
     def _forget(self, session: Session) -> None:
         if session in self._sessions:
@@ -260,11 +306,11 @@ class MinimalClient:
     # --- sessions --------------------------------------------------------------
 
     async def _open(self, summary: pb.SessionSummary, options: t.Options, *,
-                    created: bool) -> Session:
+                    created: bool, role: Role = Role.OWNER) -> Session:
         """Attach a stream to a session. If anything after the stream opens
         fails, the stream is closed -- terminating the session when this call
         `created` it, detaching otherwise -- before the error propagates."""
-        session = Session(self, SessionInfo.from_proto(summary), options)
+        session = Session(self, SessionInfo.from_proto(summary), options, role)
         await session._start()
         self._sessions.append(session)
         try:
@@ -288,7 +334,8 @@ class MinimalClient:
         request = pb.CreateSessionRequest(
             name=opts.name or "", agent_preset=self._agent_name(opts.agent),
             project_root=_project_root(opts.cwd), run_mode=run_mode_for(opts),
-            model=opts.model or "", signals=list(opts.signals), **_run_limits(opts))
+            model=opts.model or "", signals=list(opts.signals), origin=_origin(opts),
+            **_run_limits(opts))
         response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
         return await self._open(response.session, opts, created=True)
 
@@ -318,7 +365,7 @@ class MinimalClient:
         opts = self._merged(options, {})
         summary = await self._unary("GetSession",
                                     pb.GetSessionRequest(session_id=session_id))
-        session = await self._open(summary, opts, created=False)
+        session = await self._open(summary, opts, created=False, role=Role.GUEST)
         if opts.permission_mode is not None:
             try:
                 await session.set_permission_mode(opts.permission_mode)
@@ -355,30 +402,48 @@ class MinimalClient:
                                     pb.GetSessionRequest(session_id=session_id))
         return SessionInfo.from_proto(summary)
 
-    async def list_sessions(self, *, cwd: str | os.PathLike[str] | None = None,
-                            all_dirs: bool = False, include_subagents: bool = False,
-                            limit: int = 0) -> AsyncIterator[SessionInfo]:
-        """Stored sessions, most recently active first, paging as it goes."""
-        before: tuple[int, str] | None = None
+    async def list_sessions(
+        self, *, cwd: str | os.PathLike[str] | None = None, all_dirs: bool = False,
+        roots_only: bool = False, children_of: str | None = None,
+        root_session_id: str | None = None, group_id: str | None = None,
+        live_states: list[str] | None = None, outcomes: list[str] | None = None,
+        agent_presets: list[str] | None = None, include_pruned: bool = False,
+        limit: int = 0,
+    ) -> AsyncIterator[SessionInfo]:
+        """Stored sessions, most recently active first, paging as it goes.
+
+        Child sessions (launched runs) are listed like any run: roots_only
+        hides them, children_of / root_session_id select one parent's runs or
+        a whole unit. live_states ("idle", "running", "waiting", "ended",
+        "not_live") and outcomes ("none", "done", "failed", "cut_off") filter,
+        any of a list, all filters together.
+        """
+        request = pb.ListSessionsRequest(
+            project_root=_project_root(cwd), include_all_dirs=all_dirs, limit=limit,
+            roots_only=roots_only, children_of=children_of or "",
+            root_session_id=root_session_id or "", group_id=group_id or "",
+            include_pruned=include_pruned, agent_presets=list(agent_presets or []),
+            live_states=[_enum_value(pb.SessionLiveState, "SESSION_LIVE_STATE_", v)
+                         for v in live_states or []],
+            outcomes=[_enum_value(pb.SessionOutcome, "SESSION_OUTCOME_", v)
+                      for v in outcomes or []])
         while True:
-            request = pb.ListSessionsRequest(
-                project_root=_project_root(cwd), include_all_dirs=all_dirs,
-                include_subagents=include_subagents, limit=limit)
-            if before is not None:
-                request.before_updated_at, request.before_id = before
             response = await self._unary("ListSessions", request)
-            if not response.sessions:
-                return
             for summary in response.sessions:
                 yield SessionInfo.from_proto(summary)
-            # The server caps the page size, so a page shorter than `limit` is
-            # not the end; only an empty page is.
-            last = response.sessions[-1]
-            before = (last.updated_at_unix_ms, last.session_id)
+            # Only next_cursor says whether there is more (a full page can be the last).
+            if not response.HasField("next_cursor") or not response.sessions:
+                return
+            request.before_updated_at = response.next_cursor.updated_at_unix_ms
+            request.before_id = response.next_cursor.session_id
 
-    async def delete_session(self, session_id: str) -> None:
-        await self._unary("DeleteSession",
-                          pb.DeleteSessionRequest(session_id=session_id))
+    async def delete_session(self, session_id: str, *, keep_launched: bool = False) -> list[str]:
+        """Delete a stored session -- and, unless keep_launched, every run it
+        launched, recursively. Refused if any of them is live. Returns the
+        ids deleted."""
+        response = await self._unary("DeleteSession", pb.DeleteSessionRequest(
+            session_id=session_id, keep_launched=keep_launched))
+        return list(response.deleted_session_ids)
 
     async def get_messages(
         self, session_id: str, *, limit: int = 0, before_seq: int | None = None,
@@ -402,7 +467,8 @@ class MinimalClient:
         return t.MessagePage(
             [_convert.stored_message(session_id, m) for m in response.messages],
             response.has_more,
-            [_convert.compaction(session_id, c) for c in response.compactions])
+            [_convert.compaction(session_id, c) for c in response.compactions],
+            response.pruned)
 
     # --- catalogs and commands ---------------------------------------------------
 
@@ -428,7 +494,7 @@ class MinimalClient:
             project_root=_project_root(cwd), session_id=session_id))
         return [CommandInfo(c.name, c.summary,
                             _convert.enum_name(pb.CommandKind, c.kind, "COMMAND_KIND_"),
-                            c.read_only, c.requires_session, c.sensitive_args)
+                            c.runs_beside_turn, c.requires_session, c.sensitive_args)
                 for c in response.commands]
 
     async def run_command(self, name: str, *args: str) -> t.CommandResult:

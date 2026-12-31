@@ -24,8 +24,7 @@ class TextBlock:
 @dataclass
 class ThinkingBlock:
     text: str
-    signature: str | None = None
-    data: str | None = None  # Anthropic redacted_thinking payload (no text, no signature)
+    redacted: bool = False  # the provider redacted it: render a placeholder, no text
 
 
 @dataclass
@@ -88,6 +87,7 @@ class StoredMessage:
     created_at_unix_ms: int = 0
     agent_preset: str = ""
     model: str = ""
+    sent_by_session_id: str = ""  # the launcher session that wrote a child's user message
 
 
 @dataclass
@@ -102,6 +102,7 @@ class MessagePage:
     messages: list[StoredMessage]
     has_more: bool
     compactions: list[Compaction] = field(default_factory=list)
+    pruned: bool = False  # empty because retention purged the transcript
 
 
 @dataclass
@@ -124,6 +125,10 @@ class ResultMessage:
     result: Any = None
     failure: str | None = None
     errors: list[str] = field(default_factory=list)
+    # With stop_reason "guarded": the plugin that stopped the turn and its
+    # stable stop code (e.g. "cost-tracker", "run_budget") -- match on these.
+    stop_plugin: str = ""
+    stop_code: str = ""
 
     @property
     def is_error(self) -> bool:
@@ -181,14 +186,44 @@ class SessionMetadata:
     permission_mode: str = ""
     context_window_tokens: int = 0
     paused: bool = False
+    agent_preset_display_name: str = ""
+    retention_class: str = ""
+    retention_source: str = ""
+    retention_seconds: int = 0  # -1 = forever, 0 = purged at end
+    retention_unknown: bool = False
 
 
 @dataclass
-class SubagentStarted:
+class SessionLaunched:
+    """A run was launched in this session's unit (a subagent, or a run a
+    session's process started). Arrives on every live ancestor's stream.
+
+    session_id is the stream it arrived on; launched_session_id the new run.
+    An owned run is held by its launcher while its task runs (the SDK
+    attaches to it); one that is not owned has a client of its own.
+    """
+
     session_id: str
-    child_session_id: str
-    task: str = ""
-    blocking: bool = False
+    launched_session_id: str
+    launched_by_session_id: str
+    root_session_id: str = ""
+    depth: int = 0
+    title: str = ""
+    agent_preset: str = ""
+    owned: bool = False
+    focus: bool = False
+
+
+@dataclass
+class SessionLaunchEnded:
+    """A launched run's task ended (session_ended: the session itself too)."""
+
+    session_id: str
+    launched_session_id: str
+    launched_by_session_id: str
+    root_session_id: str = ""
+    stop_reason: str = "unspecified"
+    session_ended: bool = False
 
 
 @dataclass
@@ -207,6 +242,9 @@ class ErrorEvent:
     category: str = "unspecified"
     http_status: int | None = None
     is_retryable: bool = False
+    plugin: str = ""  # a plugin's stop: which plugin, and its stable code
+    code: str = ""
+    request_id: str = ""  # set when this refuses a submission (that request)
 
 
 @dataclass
@@ -252,6 +290,7 @@ class TurnQueued:
     turn_id: int
     text: str
     steered: bool = False
+    request_id: str = ""  # the submission's request id (or its command's)
 
 
 @dataclass
@@ -281,6 +320,7 @@ class Compaction:
     summary: str
     skipped: bool = False
     warning: str = ""
+    reported_tokens_before: int = 0  # the backend's own count; 0 = unknown
     at_seq: int = -1  # the last transcript seq when it ran (render after that message)
     boundary_seq: int = -1  # the last seq the summary replaced
     created_at_unix_ms: int = 0
@@ -294,14 +334,29 @@ class SessionRewound:
 
 
 @dataclass
+class ResyncSnapshot:
+    """Session state at a resync: replace, don't merge."""
+
+    commands_in_flight: list[str] = field(default_factory=list)
+    queued_turns: list[TurnQueued] = field(default_factory=list)
+    open_prompts: list[str] = field(default_factory=list)  # replayed right after
+    last_seq: int = -1
+
+
+@dataclass
 class ResyncRequired:
-    """Events were missed; the transcript (Session.messages()) is authoritative."""
+    """Events were missed (or, reason "resumed", the session moved under an
+    observer); the transcript (Session.messages()) is authoritative.
+
+    reason: "overflow", "late_attach" or "resumed".
+    """
 
     session_id: str
     reason: str
-    # Whether a turn is running at this point: the hole may have swallowed
-    # the TurnStarted/ResultMessage edges. None from servers that predate it.
     turn_in_flight: bool | None = None
+    running_turn_id: int = 0
+    turns_completed: int = 0
+    snapshot: ResyncSnapshot | None = None
 
 
 @dataclass
@@ -316,7 +371,7 @@ class SessionEndedEvent:
 
 Message = Union[
     AssistantMessage, ResultMessage, StreamEvent, ToolExecution, ToolOutput,
-    SessionMetadata, SubagentStarted, BackgroundTask, ErrorEvent, Notice,
+    SessionMetadata, SessionLaunched, SessionLaunchEnded, BackgroundTask, ErrorEvent, Notice,
     CommandResult, TurnQueued, TurnStarted, TurnCanceled, Compaction,
     SessionRewound, ResyncRequired, SessionIdle, SessionEndedEvent,
 ]
@@ -367,6 +422,7 @@ class ConfirmationRequest:
     title: str
     detail: str
     options: list[str]
+    safe_option: str = ""  # the option that backs out (what "no answer" picks)
 
 
 @dataclass
@@ -456,6 +512,9 @@ class Options:
     resume: str | None = None
     # Ceiling on tool rounds per turn, replacing the preset's `steps`.
     max_steps: int | None = None
+    # "headless" (default) or "interactive": the server's retention default
+    # for the sessions this client creates follows it.
+    origin: Literal["headless", "interactive"] = "headless"
     # Per-run options for plugins' round gates, by plugin name: a dict (sent
     # as JSON) or a JSON object as text, e.g. {"cost-tracker": {"max_usd": 5}}.
     plugin_options: dict[str, Any] = field(default_factory=dict)
@@ -474,7 +533,8 @@ class Options:
 __all__ = [
     "TextBlock", "ThinkingBlock", "ToolUseBlock", "ToolResultBlock", "ContentBlock",
     "Usage", "AssistantMessage", "UserMessage", "StoredMessage", "MessagePage", "ResultMessage",
-    "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SubagentStarted",
+    "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SessionLaunched",
+    "SessionLaunchEnded", "ResyncSnapshot",
     "BackgroundTask", "ErrorEvent", "Notice", "CommandResult", "TurnQueued", "TurnStarted",
     "TurnCanceled", "Compaction", "SessionRewound", "ResyncRequired", "SessionIdle",
     "ProviderRetry",

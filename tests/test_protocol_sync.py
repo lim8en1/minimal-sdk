@@ -94,7 +94,17 @@ async def test_resync_reports_whether_a_turn_is_in_flight(fake, options):
         await stream.send(**turn_completed())
         await stream.drain()
 
-    resyncs = [i for i in await run_turn(options, fake, script) if isinstance(i, ResyncRequired)]
+    fake.service.scripts["s1"] = script
+    resyncs = []
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        async for item in session.receive_messages():
+            if isinstance(item, ResyncRequired):
+                resyncs.append(item)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
     assert [r.turn_in_flight for r in resyncs] == [True, None]
 
 

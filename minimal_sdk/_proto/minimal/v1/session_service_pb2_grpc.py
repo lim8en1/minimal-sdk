@@ -54,6 +54,11 @@ class SessionServiceStub:
                 request_serializer=minimal_dot_v1_dot_session__service__pb2.ListSessionsRequest.SerializeToString,
                 response_deserializer=minimal_dot_v1_dot_session__service__pb2.ListSessionsResponse.FromString,
                 _registered_method=True)
+        self.WatchSessions = channel.unary_stream(
+                '/minimal.v1.SessionService/WatchSessions',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.WatchSessionsRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.SessionStatusEvent.FromString,
+                _registered_method=True)
         self.ListAgentPresets = channel.unary_unary(
                 '/minimal.v1.SessionService/ListAgentPresets',
                 request_serializer=minimal_dot_v1_dot_session__service__pb2.ListAgentPresetsRequest.SerializeToString,
@@ -94,10 +99,50 @@ class SessionServiceStub:
                 request_serializer=minimal_dot_v1_dot_session__service__pb2.DeleteSessionRequest.SerializeToString,
                 response_deserializer=minimal_dot_v1_dot_session__service__pb2.DeleteSessionResponse.FromString,
                 _registered_method=True)
-        self.Ping = channel.unary_unary(
-                '/minimal.v1.SessionService/Ping',
-                request_serializer=minimal_dot_v1_dot_session__service__pb2.PingRequest.SerializeToString,
-                response_deserializer=minimal_dot_v1_dot_session__service__pb2.PingResponse.FromString,
+        self.UpdateSession = channel.unary_unary(
+                '/minimal.v1.SessionService/UpdateSession',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.UpdateSessionRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.SessionSummary.FromString,
+                _registered_method=True)
+        self.PruneSessions = channel.unary_unary(
+                '/minimal.v1.SessionService/PruneSessions',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.PruneSessionsRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.PruneSessionsResponse.FromString,
+                _registered_method=True)
+        self.ListRetentionClasses = channel.unary_unary(
+                '/minimal.v1.SessionService/ListRetentionClasses',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesResponse.FromString,
+                _registered_method=True)
+        self.CreateGroup = channel.unary_unary(
+                '/minimal.v1.SessionService/CreateGroup',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.CreateGroupRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.CreateGroupResponse.FromString,
+                _registered_method=True)
+        self.GetGroup = channel.unary_unary(
+                '/minimal.v1.SessionService/GetGroup',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.GroupRef.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.GroupSummary.FromString,
+                _registered_method=True)
+        self.ListGroups = channel.unary_unary(
+                '/minimal.v1.SessionService/ListGroups',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.ListGroupsRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.ListGroupsResponse.FromString,
+                _registered_method=True)
+        self.UpdateGroup = channel.unary_unary(
+                '/minimal.v1.SessionService/UpdateGroup',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.UpdateGroupRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.GroupSummary.FromString,
+                _registered_method=True)
+        self.DeleteGroup = channel.unary_unary(
+                '/minimal.v1.SessionService/DeleteGroup',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.GroupRef.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.DeleteGroupResponse.FromString,
+                _registered_method=True)
+        self.Presence = channel.unary_stream(
+                '/minimal.v1.SessionService/Presence',
+                request_serializer=minimal_dot_v1_dot_session__service__pb2.PresenceRequest.SerializeToString,
+                response_deserializer=minimal_dot_v1_dot_session__service__pb2.PresenceEvent.FromString,
                 _registered_method=True)
         self.GetServerInfo = channel.unary_unary(
                 '/minimal.v1.SessionService/GetServerInfo',
@@ -148,6 +193,15 @@ class SessionServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WatchSessions(self, request, context):
+        """The status watch: a snapshot of the scope's members' live status, then
+        a message per change, until the client cancels. See
+        WatchSessionsRequest above.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ListAgentPresets(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -155,11 +209,12 @@ class SessionServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def ListModels(self, request, context):
-        """The /model picker's list: every configured or discovered model ref.
-        Read-only against providers.json's resolved contents plus the discovery
-        cache -- a cold cache contributes nothing (a listing never triggers a
-        provider fetch; /providers refresh's eviction role is gone with the
-        command). Server sorts refs ascending.
+        """The /model picker's list: every configured or discovered model ref,
+        from providers.json's resolved contents plus the discovery cache -- a
+        cold cache contributes nothing. A plain listing never triggers a provider
+        fetch; only the request's refresh_discovery (refetch every listing
+        first, the picker's ctrl+r) and refresh_discovery_in_background (refresh
+        stale listings after answering) do. Server sorts refs ascending.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -207,15 +262,67 @@ class SessionServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def Ping(self, request, context):
-        """Client presence heartbeat; see PingRequest above.
+    def UpdateSession(self, request, context):
+        """Session management: retention changes, the on-demand sweep, run groups.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def PruneSessions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListRetentionClasses(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CreateGroup(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetGroup(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListGroups(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UpdateGroup(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeleteGroup(self, request, context):
+        """Deletes every member (and their child sessions and launched runs); the group
+        row stays as the record. Refused while anything in it is live.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Presence(self, request, context):
+        """Client presence; see PresenceRequest above.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def GetServerInfo(self, request, context):
-        """Build identity; see ServerInfo above. The first call every client makes.
+        """Build identity; see ServerInfo above. Every client asks right after it
+        opens its Presence.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -255,6 +362,11 @@ def add_SessionServiceServicer_to_server(servicer, server):
                     servicer.ListSessions,
                     request_deserializer=minimal_dot_v1_dot_session__service__pb2.ListSessionsRequest.FromString,
                     response_serializer=minimal_dot_v1_dot_session__service__pb2.ListSessionsResponse.SerializeToString,
+            ),
+            'WatchSessions': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchSessions,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.WatchSessionsRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.SessionStatusEvent.SerializeToString,
             ),
             'ListAgentPresets': grpc.unary_unary_rpc_method_handler(
                     servicer.ListAgentPresets,
@@ -296,10 +408,50 @@ def add_SessionServiceServicer_to_server(servicer, server):
                     request_deserializer=minimal_dot_v1_dot_session__service__pb2.DeleteSessionRequest.FromString,
                     response_serializer=minimal_dot_v1_dot_session__service__pb2.DeleteSessionResponse.SerializeToString,
             ),
-            'Ping': grpc.unary_unary_rpc_method_handler(
-                    servicer.Ping,
-                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.PingRequest.FromString,
-                    response_serializer=minimal_dot_v1_dot_session__service__pb2.PingResponse.SerializeToString,
+            'UpdateSession': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdateSession,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.UpdateSessionRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.SessionSummary.SerializeToString,
+            ),
+            'PruneSessions': grpc.unary_unary_rpc_method_handler(
+                    servicer.PruneSessions,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.PruneSessionsRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.PruneSessionsResponse.SerializeToString,
+            ),
+            'ListRetentionClasses': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListRetentionClasses,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesResponse.SerializeToString,
+            ),
+            'CreateGroup': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateGroup,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.CreateGroupRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.CreateGroupResponse.SerializeToString,
+            ),
+            'GetGroup': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetGroup,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.GroupRef.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.GroupSummary.SerializeToString,
+            ),
+            'ListGroups': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListGroups,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.ListGroupsRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.ListGroupsResponse.SerializeToString,
+            ),
+            'UpdateGroup': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdateGroup,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.UpdateGroupRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.GroupSummary.SerializeToString,
+            ),
+            'DeleteGroup': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeleteGroup,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.GroupRef.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.DeleteGroupResponse.SerializeToString,
+            ),
+            'Presence': grpc.unary_stream_rpc_method_handler(
+                    servicer.Presence,
+                    request_deserializer=minimal_dot_v1_dot_session__service__pb2.PresenceRequest.FromString,
+                    response_serializer=minimal_dot_v1_dot_session__service__pb2.PresenceEvent.SerializeToString,
             ),
             'GetServerInfo': grpc.unary_unary_rpc_method_handler(
                     servicer.GetServerInfo,
@@ -425,6 +577,33 @@ class SessionService:
             '/minimal.v1.SessionService/ListSessions',
             minimal_dot_v1_dot_session__service__pb2.ListSessionsRequest.SerializeToString,
             minimal_dot_v1_dot_session__service__pb2.ListSessionsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WatchSessions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/minimal.v1.SessionService/WatchSessions',
+            minimal_dot_v1_dot_session__service__pb2.WatchSessionsRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.SessionStatusEvent.FromString,
             options,
             channel_credentials,
             insecure,
@@ -652,7 +831,7 @@ class SessionService:
             _registered_method=True)
 
     @staticmethod
-    def Ping(request,
+    def UpdateSession(request,
             target,
             options=(),
             channel_credentials=None,
@@ -665,9 +844,225 @@ class SessionService:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/minimal.v1.SessionService/Ping',
-            minimal_dot_v1_dot_session__service__pb2.PingRequest.SerializeToString,
-            minimal_dot_v1_dot_session__service__pb2.PingResponse.FromString,
+            '/minimal.v1.SessionService/UpdateSession',
+            minimal_dot_v1_dot_session__service__pb2.UpdateSessionRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.SessionSummary.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def PruneSessions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/PruneSessions',
+            minimal_dot_v1_dot_session__service__pb2.PruneSessionsRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.PruneSessionsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListRetentionClasses(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/ListRetentionClasses',
+            minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.ListRetentionClassesResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CreateGroup(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/CreateGroup',
+            minimal_dot_v1_dot_session__service__pb2.CreateGroupRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.CreateGroupResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetGroup(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/GetGroup',
+            minimal_dot_v1_dot_session__service__pb2.GroupRef.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.GroupSummary.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListGroups(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/ListGroups',
+            minimal_dot_v1_dot_session__service__pb2.ListGroupsRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.ListGroupsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UpdateGroup(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/UpdateGroup',
+            minimal_dot_v1_dot_session__service__pb2.UpdateGroupRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.GroupSummary.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DeleteGroup(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/minimal.v1.SessionService/DeleteGroup',
+            minimal_dot_v1_dot_session__service__pb2.GroupRef.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.DeleteGroupResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Presence(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/minimal.v1.SessionService/Presence',
+            minimal_dot_v1_dot_session__service__pb2.PresenceRequest.SerializeToString,
+            minimal_dot_v1_dot_session__service__pb2.PresenceEvent.FromString,
             options,
             channel_credentials,
             insecure,

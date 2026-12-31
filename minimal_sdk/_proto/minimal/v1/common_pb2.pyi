@@ -66,14 +66,12 @@ class TextBlock(_message.Message):
     def __init__(self, text: _Optional[str] = ...) -> None: ...
 
 class ThinkingBlock(_message.Message):
-    __slots__ = ("text", "signature", "data")
+    __slots__ = ("text", "redacted")
     TEXT_FIELD_NUMBER: _ClassVar[int]
-    SIGNATURE_FIELD_NUMBER: _ClassVar[int]
-    DATA_FIELD_NUMBER: _ClassVar[int]
+    REDACTED_FIELD_NUMBER: _ClassVar[int]
     text: str
-    signature: str
-    data: str
-    def __init__(self, text: _Optional[str] = ..., signature: _Optional[str] = ..., data: _Optional[str] = ...) -> None: ...
+    redacted: bool
+    def __init__(self, text: _Optional[str] = ..., redacted: _Optional[bool] = ...) -> None: ...
 
 class ToolUseBlock(_message.Message):
     __slots__ = ("id", "name", "input")
@@ -250,13 +248,19 @@ class ToolOutputDeltaEvent(_message.Message):
     def __init__(self, tool_use_id: _Optional[str] = ..., chunk: _Optional[str] = ...) -> None: ...
 
 class ErrorEvent(_message.Message):
-    __slots__ = ("category", "message", "http_status", "is_retryable")
+    __slots__ = ("category", "message", "http_status", "is_retryable", "plugin", "code", "request_id")
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
     HTTP_STATUS_FIELD_NUMBER: _ClassVar[int]
     IS_RETRYABLE_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_FIELD_NUMBER: _ClassVar[int]
+    CODE_FIELD_NUMBER: _ClassVar[int]
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     category: LlmErrorCategory
     message: str
     http_status: int
     is_retryable: bool
-    def __init__(self, category: _Optional[_Union[LlmErrorCategory, str]] = ..., message: _Optional[str] = ..., http_status: _Optional[int] = ..., is_retryable: _Optional[bool] = ...) -> None: ...
+    plugin: str
+    code: str
+    request_id: str
+    def __init__(self, category: _Optional[_Union[LlmErrorCategory, str]] = ..., message: _Optional[str] = ..., http_status: _Optional[int] = ..., is_retryable: _Optional[bool] = ..., plugin: _Optional[str] = ..., code: _Optional[str] = ..., request_id: _Optional[str] = ...) -> None: ...

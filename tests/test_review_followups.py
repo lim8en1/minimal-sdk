@@ -12,6 +12,8 @@ from typing import Literal, Union
 import pytest
 
 from minimal_sdk import (
+    EventsLost,
+    ResultMessage,
     AgentDefinition,
     AssistantMessage,
     CommandResult,
@@ -22,7 +24,7 @@ from minimal_sdk import (
     Options,
     PermissionAllow,
     ServerUnavailable,
-    SubagentStarted,
+    SessionLaunched,
     SyncClient,
     ThinkingBlock,
     ToolCall,
@@ -37,7 +39,7 @@ from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 from minimal_sdk.session import Session
 
-from .fake_server import FakeStream, text_reply, turn_completed
+from .fake_server import FakeStream, text_reply, turn_completed, launched
 
 
 def on_fake(fake, coro):
@@ -67,7 +69,7 @@ async def test_prompt_ids_are_per_session_so_a_childs_resolve_spares_the_parent(
 
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(child_session_id="kid"))
+        await stream.send(**launched("kid"))
         await stream.send(permission_request=pb.PermissionRequest(request_id="perm-1",
                                                                   tool_name="parent_tool"))
         parent_answer.append((await stream.recv_kind("permission_response"))
@@ -99,7 +101,7 @@ async def test_prompt_ids_are_per_session_so_a_childs_resolve_spares_the_parent(
 async def test_subagent_output_is_delivered_before_the_parents_idle(fake, options):
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(child_session_id="kid"))
+        await stream.send(**launched("kid"))
         await stream.send(**turn_completed())
         await stream.send(session_idle=pb.SessionIdleEvent())  # before the child's output lands
         await stream.drain()
@@ -115,7 +117,7 @@ async def test_subagent_output_is_delivered_before_the_parents_idle(fake, option
     items = await run_turn(options, parent)
     kinds = [(type(i).__name__, i.session_id) for i in items]
     child_msg = kinds.index(("AssistantMessage", "kid"))
-    assert kinds.index(("SubagentStarted", "s1")) < child_msg  # announced before its output
+    assert kinds.index(("SessionLaunched", "s1")) < child_msg  # announced before its output
     assert child_msg < len(kinds) - 1 and kinds[-1] == ("SessionIdle", "s1")
 
 
@@ -139,8 +141,19 @@ async def test_a_stream_hole_discards_the_half_message(fake, options):
         await stream.drain()
 
     fake.service.scripts["s1"] = script
-    items = await run_turn(options, script)
-    assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["after"]
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        with pytest.raises(EventsLost):  # the gap may hold this turn's edges
+            [_ async for _ in session.receive_response()]
+        texts = []
+        async for item in session.receive_messages():  # what the stream carried
+            if isinstance(item, AssistantMessage):
+                texts.append(item.text)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
+    assert texts == ["after"]  # "before the " was never stitched onto it
 
 
 async def test_command_arguments_keep_their_quoting(fake, options):
@@ -180,7 +193,15 @@ async def test_dropped_fields_are_passed_through(fake, options):
         await stream.drain()
 
     fake.service.scripts["s1"] = script
-    items = await run_turn(options, script)
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        items = []
+        async for item in session.receive_messages():
+            items.append(item)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
     execution = next(i for i in items if isinstance(i, ToolExecution))
     assert (execution.command_request_id, execution.started_at_unix_ms) == ("sdk-1", 42)
     result = next(i for i in items if isinstance(i, CommandResult))
@@ -194,13 +215,13 @@ async def test_stored_blocks_and_commands_keep_their_fields(fake, options):
         role=cpb.ROLE_USER, content=[
             cpb.ContentBlock(tool_result=cpb.ToolResultBlock(
                 tool_use_id="t", display_json='{"kind": "table"}')),
-            cpb.ContentBlock(thinking=cpb.ThinkingBlock(data="opaque"))]))]
+            cpb.ContentBlock(thinking=cpb.ThinkingBlock(redacted=True))]))]
     async with MinimalClient(options) as client:
         page = await client.get_messages("s9")
         commands = await client.list_commands()
     result, thinking = page.messages[0].message.content
     assert isinstance(result, ToolResultBlock) and result.display == {"kind": "table"}
-    assert isinstance(thinking, ThinkingBlock) and thinking.data == "opaque"
+    assert isinstance(thinking, ThinkingBlock) and thinking.redacted
     assert commands[0].sensitive_args
 
 
@@ -385,7 +406,7 @@ async def test_confirmation_answers(fake, options, answer, expected):
 async def test_session_controls_send_the_right_events(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
-        await session.interrupt(include_queued=True)
+        await session.interrupt(include_queued=True)  # nothing of ours outstanding: a no-op
         await session.cancel_queued(7)
         await session.set_paused(True)
         await session.set_permission_mode("bypass")
@@ -396,11 +417,12 @@ async def test_session_controls_send_the_right_events(fake, options):
         await session.close("detach")
     sent = [e for e in fake.service.client_events if e.session_id == "s1"]
     kinds = [e.WhichOneof("payload") for e in sent]
-    assert kinds == ["attach", "cancel", "cancel_queued_turn", "set_paused", "set_run_mode",
+    assert kinds == ["attach", "cancel_queued_turn", "set_paused", "set_run_mode",
                      "background_tools", "rewind", "rewind", "rewind", "end_session"]
-    assert sent[1].cancel.include_queued and sent[2].cancel_queued_turn.turn_id == 7
-    assert sent[3].set_paused.paused
-    assert sent[4].set_run_mode.run_mode == pb.PERMISSION_RUN_MODE_BYPASS
+    assert sent[0].attach.mode == pb.Attach.DRIVER
+    assert sent[1].cancel_queued_turn.turn_id == 7
+    assert sent[2].set_paused.paused
+    assert sent[3].set_run_mode.run_mode == pb.PERMISSION_RUN_MODE_BYPASS
     rewinds = [e.rewind for e in sent if e.WhichOneof("payload") == "rewind"]
     assert [r.WhichOneof("action") for r in rewinds] == ["target_seq", "step", "redo"]
     assert rewinds[0].target_seq == 3

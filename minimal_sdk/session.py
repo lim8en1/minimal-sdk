@@ -1,19 +1,22 @@
-"""A live session: one bidirectional OpenSession stream, plus one per subagent child.
+"""A live session: one bidirectional OpenSession stream, plus one per owned launched run.
 
-Protocol obligations this class carries for the caller (see the comments in
-session_service.proto):
+Protocol obligations this class carries for the caller (minimal 1.2; see the
+comments in session_service.proto):
 
-* The first ClientEvent names the stream; we send `attach{}` at open, so a
-  session is attached before any turn is sent.
-* A subagent child must be attached by a client within ~10 s or the server
-  terminates it: on `subagent_started` we open a second stream for the child
-  at once, whether or not its output is wanted.
+* The first ClientEvent names the stream: `attach{}` (a driver) at open.
+* Several clients may drive one session. Each query()/command() is a
+  submission with a unique request id; only its own events -- its turn, the
+  wake turns its detached work causes, its results -- end its response, and
+  only its own (or, on a session of this client's, ambient) prompts are
+  answered here. Another client's turns are seen but never acted on.
+* An owned launched run (a subagent of a turn of ours) is attached at once
+  on its own stream; one that is not owned has a client of its own.
 * Permission / confirmation / plugin-prompt requests park the server until
-  answered: each is answered exactly once -- by the matching callback, or a
-  safe default (deny / decline / unavailable) -- and abandoned if another
-  client answers first (`prompt_resolved`).
-* Closing never drops the read side: we half-close and drain to EOF, so the
-  server's writer is never jammed.
+  answered: each is answered once -- by the callback, or a safe default
+  (deny / the request's safe_option / unavailable) -- and abandoned if
+  another client answers first (`prompt_resolved`).
+* On SessionEnded the stream is half-closed (an open stream holds the server
+  up). Closing never drops the read side: half-close, then drain to EOF.
 """
 
 from __future__ import annotations
@@ -22,8 +25,8 @@ import asyncio
 import collections
 import inspect
 import json
-import shlex
 import logging
+import shlex
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Literal
 
@@ -32,7 +35,8 @@ import grpc
 from . import _convert
 from . import types as t
 from ._proto.minimal.v1 import session_service_pb2 as pb
-from .errors import SessionEnded
+from ._scope import OwnTurnScope, Role, Submission
+from .errors import EventsLost, SessionEnded, TurnRefused, TurnWithdrawn
 
 if TYPE_CHECKING:
     from .client import MinimalClient
@@ -40,6 +44,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("minimal_sdk")
 
 DRAIN_TIMEOUT = 5.0
+MAX_SETTLED_SUBMISSIONS = 32
 _END = object()
 
 RUN_MODES = {
@@ -57,7 +62,21 @@ def run_mode_for(options: t.Options) -> int:
 
 
 @dataclass
+class RunOutcome:
+    """The stored record of a session's last turn (survives a purge)."""
+
+    stop_reason: str = ""
+    failure: str = ""
+    result: Any = None  # parsed result_json; GetSession only
+    turn_count: int = 0
+
+
+@dataclass
 class SessionInfo:
+    """A stored session (SessionSummary). live_state: "not_live", "idle",
+    "running", "waiting" (a prompt, see pending_prompt_kind) or "ended"
+    (an owned run whose task finished); "unspecified" from older servers."""
+
     session_id: str
     name: str = ""
     agent_preset: str = ""
@@ -66,15 +85,48 @@ class SessionInfo:
     message_count: int = 0
     created_at_unix_ms: int = 0
     updated_at_unix_ms: int = 0
-    parent_session_id: str = ""
     forked_from_session_id: str = ""
     is_live: bool = False
+    # the unit: launched runs and their roots
+    launched_by_session_id: str = ""
+    root_session_id: str = ""
+    depth: int = 0
+    origin: str = ""  # interactive | headless | fork | subagent
+    child_count: int = 0
+    launched_count: int = 0
+    # what it is doing / how it ended
+    live_state: str = "unspecified"
+    pending_prompt_kind: str = ""
+    outcome: RunOutcome | None = None
+    # retention
+    retention_class: str = ""
+    retention_source: str = ""
+    expires_at_unix_ms: int = 0
+    retention_unknown: bool = False
+    pruned_at_unix_ms: int = 0
+    # run group
+    group_id: str = ""
+    group_name: str = ""
+    group_title: str = ""
+    group_project_root: str = ""
 
     @classmethod
     def from_proto(cls, s: pb.SessionSummary) -> SessionInfo:
-        return cls(s.session_id, s.name, s.agent_preset, s.project_root, s.model,
-                   s.message_count, s.created_at_unix_ms, s.updated_at_unix_ms,
-                   s.parent_session_id, s.forked_from_session_id, s.is_live)
+        outcome = None
+        if s.HasField("outcome"):
+            o = s.outcome
+            outcome = RunOutcome(o.stop_reason, o.failure,
+                                 _convert.parse_json(o.result_json) if o.result_json else None,
+                                 o.turn_count)
+        return cls(
+            s.session_id, s.name, s.agent_preset, s.project_root, s.model, s.message_count,
+            s.created_at_unix_ms, s.updated_at_unix_ms, s.forked_from_session_id, s.is_live,
+            s.launched_by_session_id, s.root_session_id, s.depth, s.origin, s.child_count,
+            s.launched_count,
+            _convert.enum_name(pb.SessionLiveState, s.live_state, "SESSION_LIVE_STATE_"),
+            s.pending_prompt_kind, outcome, s.retention_class, s.retention_source,
+            s.expires_at_unix_ms, s.retention_unknown, s.pruned_at_unix_ms, s.group_id,
+            s.group_name, s.group_title, s.group_project_root)
 
 
 async def _invoke(callback: Callable[[Any], Any], arg: Any) -> Any:
@@ -104,15 +156,16 @@ class _Stream:
         self._call: Any = None
         self._outbox: asyncio.Queue[Any] = asyncio.Queue()
         self._half_closed = False
+        self.detached = False  # a child that started detached work: follow it to its settle
         self.writer: asyncio.Task[None] | None = None
         self.reader: asyncio.Task[None] | None = None
 
-    async def open(self) -> None:
+    async def open(self, mode: int = pb.Attach.DRIVER) -> None:
         self._call = self.session._client._stub.OpenSession()
         self.writer = asyncio.create_task(self._write_loop(),
                                           name=f"minimal-write-{self.session_id}")
         try:
-            await self.write(pb.ClientEvent(attach=pb.Attach()))
+            await self.write(pb.ClientEvent(attach=pb.Attach(mode=mode)))
         except BaseException:
             self._call.cancel()
             self.writer.cancel()
@@ -208,29 +261,49 @@ class _Stream:
             self.session._stream_finished(self)
 
 
+class _Entry:
+    """A queued item and the submissions it belongs to (by request id)."""
+
+    __slots__ = ("item", "owners")
+
+    def __init__(self, item: Any, owners: frozenset[str]) -> None:
+        self.item = item
+        self.owners = owners
+
+
 class Session:
     """A live session. Create one with MinimalClient.create_session / resume / fork.
 
-    Send turns with `query()`, read with `receive_response()` (one turn's
-    output, through its ResultMessage) or `receive_messages()` (everything,
-    until the session ends). Use as an async context manager to terminate
-    the session on exit; `close(mode="detach")` leaves it running server-side.
+    Send turns with `query()`, read with `receive_response()` (that turn's
+    output, through its ResultMessage -- or, when it started detached work,
+    its SessionIdle) or `receive_messages()` (everything the stream carries,
+    other clients' turns included, until the session ends). Use as an async
+    context manager to terminate the session on exit; `close(mode="detach")`
+    leaves it running server-side.
     """
 
-    def __init__(self, client: MinimalClient, info: SessionInfo, options: t.Options) -> None:
+    def __init__(self, client: MinimalClient, info: SessionInfo, options: t.Options,
+                 role: Role = Role.OWNER) -> None:
         self._client = client
         self.info = info
         self.options = options
+        self.role = role
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._held: collections.deque[Any] = collections.deque()  # read before _queue
         self._main = _Stream(self, info.session_id, child=False)
         self._children: dict[str, _Stream] = {}
+        self._attached: set[str] = set()  # owned runs attached (or being attached)
         # Keyed by (session id, request id): the server numbers prompts PER
         # SESSION ("perm-1"), so a parent and its subagent can reuse an id.
         self._pending: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._turn_errors: list[str] = []
-        self._command_seq = 0
-        self._awaiting_commands: set[str] = set()
+        # This client's submissions, oldest first, until their response is read.
+        self._subs: collections.OrderedDict[str, Submission] = collections.OrderedDict()
+        # What happens outside any submission: on a session of ours, events
+        # while no other client's turn runs are ours (prompts answered, runs
+        # attached). A scope with no request id of its own, its turns done.
+        self._ambient = OwnTurnScope("", role)
+        self._ambient.own_done = role is Role.OWNER
         self._ended = False
         self._closed = False
         self._background: set[asyncio.Task[None]] = set()
@@ -245,39 +318,89 @@ class Session:
 
     async def _start(self) -> None:
         await self._main.open()
-        self._client._stream_opened()
 
     # --- sending ------------------------------------------------------------
 
     async def query(self, prompt: str, *, model: str | None = None,
-                    agent: Any = None) -> None:
-        """Submit a user turn. Read its output with receive_response()."""
-        turn = pb.UserChatTurn(text=prompt)
+                    agent: Any = None) -> str:
+        """Submit a user turn of this client's own; returns its request id.
+
+        Read its output with receive_response(). The turn is never steered
+        into another client's running turn (own_turn), so it gets a turn --
+        and a result -- of its own.
+        """
+        sub = self._submit("turn")
+        turn = pb.UserChatTurn(text=prompt, request_id=sub.request_id, own_turn=True)
         if model is not None:
             turn.model = model
         if agent is not None:
             turn.agent_preset = self._client._agent_name(agent)
-        await self._main.write(pb.ClientEvent(chat_turn=turn))
+        await self._send_submission(sub, pb.ClientEvent(chat_turn=turn))
+        return sub.request_id
 
     async def command(self, name: str, *args: str, raw: str | None = None) -> str:
         """Run a /-command (name without the '/'). Returns its request id.
 
         receive_response() then ends at its CommandResult -- or, for a
-        command that submits a turn, at that turn's ResultMessage.
+        command that submits a turn, at that turn's end.
         """
-        self._command_seq += 1
-        request_id = f"sdk-{self._command_seq}"
-        name = name.lstrip("/")
+        sub = self._submit("command")
         cmd_args = pb.CommandArgs(positional=list(args),
                                   raw=raw if raw is not None else shlex.join(args))
-        self._awaiting_commands.add(request_id)
-        await self._main.write(pb.ClientEvent(command=pb.CommandInvocation(
-            request_id=request_id, name=name, args=cmd_args)))
-        return request_id
+        await self._send_submission(sub, pb.ClientEvent(command=pb.CommandInvocation(
+            request_id=sub.request_id, name=name.lstrip("/"), args=cmd_args)))
+        return sub.request_id
+
+    def _submit(self, kind: str) -> Submission:
+        self._prune_submissions()
+        sub = Submission.new(kind, self.role)
+        self._subs[sub.request_id] = sub
+        return sub
+
+    async def _send_submission(self, sub: Submission, event: pb.ClientEvent) -> None:
+        try:
+            await self._main.write(event)
+        except BaseException:
+            self._subs.pop(sub.request_id, None)
+            raise
+
+    def _prune_submissions(self) -> None:
+        settled = [rid for rid, sub in self._subs.items() if sub.done]
+        for rid in settled[:-MAX_SETTLED_SUBMISSIONS] if len(settled) > MAX_SETTLED_SUBMISSIONS else []:
+            del self._subs[rid]
 
     async def interrupt(self, *, include_queued: bool = False) -> None:
-        """Cancel the running turn (and, optionally, every queued one)."""
-        await self._main.write(pb.ClientEvent(cancel=pb.CancelTurn(include_queued=include_queued)))
+        """Cancel this client's current turn, wherever it is.
+
+        Running: cancelled (by its turn id, so another client's turn is never
+        hit). Still queued: withdrawn. Not yet acknowledged: cancelled as soon
+        as the server names it. include_queued also drops the turns this
+        stream queued behind it -- never another client's.
+        """
+        sub = next((s for s in self._subs.values() if not s.done), None)
+        if sub is None:
+            return
+        sub.cancel_wanted = True
+        sub.cancel_include_queued = sub.cancel_include_queued or include_queued
+        await self._send_pending_cancel(sub)
+
+    async def _send_pending_cancel(self, sub: Submission) -> None:
+        if not sub.cancel_wanted or sub.done:
+            return
+        scope = sub.scope
+        if scope.in_turn:
+            # Running: cancelled by its id -- done with the cancel.
+            sub.cancel_wanted = False
+            await self._main.write(pb.ClientEvent(cancel=pb.CancelTurn(
+                include_queued=sub.cancel_include_queued, turn_id=scope.running_turn_id)))
+        elif scope.turn_id is not None and not scope.started and not sub.cancel_queued_sent:
+            # Queued: withdrawn -- unless the worker already popped it (the
+            # server answers removed=false), so the cancel stays wanted and
+            # follows the turn into its run.
+            sub.cancel_queued_sent = True
+            await self._main.write(pb.ClientEvent(
+                cancel_queued_turn=pb.CancelQueuedTurn(turn_id=scope.turn_id)))
+        # Otherwise not named yet: retried as the scope moves.
 
     async def cancel_queued(self, turn_id: int) -> None:
         await self._main.write(pb.ClientEvent(
@@ -287,7 +410,7 @@ class Session:
         await self._main.write(pb.ClientEvent(set_paused=pb.SetPausedEvent(paused=paused)))
 
     async def set_permission_mode(
-        self, mode: t.PermissionMode | Literal["allow_only", "normal", "bypass"]
+        self, mode: t.PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"]
     ) -> None:
         await self._main.write(pb.ClientEvent(set_run_mode=pb.SetRunModeEvent(
             run_mode=RUN_MODES[t.PermissionMode(mode)])))
@@ -314,75 +437,108 @@ class Session:
         return await self._queue.get()
 
     async def receive_messages(self) -> AsyncIterator[t.Message]:
-        """Every item, until the session ends or is closed."""
+        """Every item the streams carry, until the session ends or is closed."""
         while True:
-            item = await self._next()
-            if item is _END:
+            entry = await self._next()
+            if entry is _END:
                 self._held.appendleft(_END)  # later readers end too
                 return
-            yield item
+            yield entry.item
 
     async def receive_response(self) -> AsyncIterator[t.Message]:
-        """Items through the end of the current turn.
+        """This client's oldest unread submission's items, through its end.
 
-        Ends at the session's ResultMessage -- unless the turn spawned
-        subagents or background work, in which case it reads on (more turns
-        may run as their results wake the session) until SessionIdle, like
-        `minimal -p`; the subagents' own output is all delivered before that
-        SessionIdle. Also ends at a CommandResult for a command that did not
-        submit a turn, and when the session ends.
+        Ends after its ResultMessage -- unless its turn started detached work
+        (a background task, an owned launched run), in which case it reads on
+        through the wake turns that work causes until SessionIdle, like
+        `minimal run`; the launched runs' own output is delivered first. Also
+        ends at a command's CommandResult (when it submitted no turn) and at
+        the session's end. Another client's turns are skipped.
+
+        Raises TurnRefused (the server refused the submission), TurnWithdrawn
+        (another client withdrew it before it ran) or EventsLost (a gap in
+        the stream swallowed part of it).
         """
-        detached = False
-        seen_result = False
-        active = False
-        sid = self.session_id
+        sub = next(iter(self._subs.values()), None)
+        if sub is None:
+            async for item in self._receive_unscoped():
+                yield item
+            return
+        deferred: list[Any] = []
+        try:
+            while True:
+                entry = await self._next()
+                if entry is _END:
+                    self._held.appendleft(_END)
+                    return
+                if sub.request_id not in entry.owners:
+                    if any(rid in self._subs for rid in entry.owners):
+                        deferred.append(entry)  # a later submission's: kept for it
+                    continue
+                item = entry.item
+                if isinstance(item, t.SessionIdle) and item.session_id == self.session_id:
+                    async for child_item in self._settle_children(sub):
+                        yield child_item
+                yield item
+                if self._sub_finished(sub, entry):
+                    return
+        finally:
+            for entry in reversed(deferred):
+                self._held.appendleft(entry)
+            if sub.done or self._ended:
+                self._subs.pop(sub.request_id, None)
+
+    def _sub_finished(self, sub: Submission, entry: _Entry) -> bool:
+        if not sub.done:
+            return False
+        # Done: but its last entries may still be queued behind this one.
+        if any(sub.request_id in e.owners for e in self._held if e is not _END):
+            return False
+        if any(sub.request_id in e.owners for e in self._queue._queue  # type: ignore[attr-defined]
+               if e is not _END):
+            return False
+        scope = sub.scope
+        if scope.refused:
+            raise TurnRefused(self._refusal_message(entry))
+        if scope.withdrawn:
+            raise TurnWithdrawn("the turn was withdrawn by another client before it ran")
+        if scope.ended_in_gap:
+            raise EventsLost("events were lost before the turn's end was seen; "
+                             "the transcript (messages()) is authoritative")
+        return True
+
+    @staticmethod
+    def _refusal_message(entry: _Entry) -> str:
+        item = entry.item
+        return item.message if isinstance(item, t.ErrorEvent) else "the server refused the turn"
+
+    async def _receive_unscoped(self) -> AsyncIterator[t.Message]:
+        """No submission of ours outstanding: read to the session's next turn end."""
         while True:
-            item = await self._next()
-            if item is _END:
+            entry = await self._next()
+            if entry is _END:
                 self._held.appendleft(_END)
                 return
-            if item.session_id != sid:
-                yield item
-                continue
-            if isinstance(item, t.SessionIdle) and active and (seen_result or detached):
-                # Subagent output rides its own streams, so it can arrive
-                # after the parent's idle: deliver it first.
-                async for child_item in self._settle_children():
-                    yield child_item
-                yield item
+            yield entry.item
+            if isinstance(entry.item, (t.ResultMessage, t.SessionIdle, t.SessionEndedEvent)) \
+                    and entry.item.session_id == self.session_id:
                 return
-            yield item
-            if isinstance(item, t.SubagentStarted) or (
-                isinstance(item, t.BackgroundTask) and item.state == "started"
-            ):
-                detached = True
-            if isinstance(item, (t.AssistantMessage, t.TurnStarted, t.ErrorEvent,
-                                 t.ToolExecution, t.CommandResult)):
-                active = True
-            if isinstance(item, t.SessionEndedEvent):
-                return
-            if isinstance(item, t.ResultMessage):
-                seen_result = active = True
-                if not detached:
-                    return
-            if isinstance(item, t.CommandResult) and item.request_id in self._awaiting_commands:
-                self._awaiting_commands.discard(item.request_id)
-                if not item.submitted_turn:
-                    return
 
-    async def _settle_children(self) -> AsyncIterator[t.Message]:
-        """Wait for the child streams to finish, then yield their queued
-        output; everything else stays queued, in order, for the next reader."""
-        readers = [c.reader for c in self._children.values() if c.reader is not None]
+    async def _settle_children(self, sub: Submission) -> AsyncIterator[t.Message]:
+        """Wait for this submission's launched runs' streams to finish, then
+        yield their queued output; everything else stays queued, in order."""
+        readers = [c.reader for sid, c in self._children.items()
+                   if c.reader is not None and sub.owns_run(sid)]
         if readers:
             await asyncio.wait(readers, timeout=DRAIN_TIMEOUT)
         keep: list[Any] = []
         while not self._queue.empty():
-            item = self._queue.get_nowait()
-            if item is not _END and item.session_id != self.session_id:
-                yield item
+            entry = self._queue.get_nowait()
+            if (entry is not _END and sub.request_id in entry.owners
+                    and entry.item.session_id != self.session_id):
+                yield entry.item
             else:
-                keep.append(item)
+                keep.append(entry)
         self._held.extend(keep)
 
     async def messages(
@@ -421,64 +577,104 @@ class Session:
 
     # --- internals ----------------------------------------------------------
 
-    def _enqueue(self, item: Any) -> None:
-        self._queue.put_nowait(item)
+    def _enqueue(self, item: Any, owners: frozenset[str] = frozenset()) -> None:
+        self._queue.put_nowait(_Entry(item, owners))
 
     def _stream_finished(self, stream: _Stream) -> None:
         if stream.child:
             self._children.pop(stream.session_id, None)
             return
         self._ended = True
-        self._client._stream_closed()
-        self._enqueue(_END)
+        self._queue.put_nowait(_END)
+
+    def _spawn(self, coro: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     async def _handle(self, stream: _Stream, ev: pb.ServerEvent) -> None:
         kind = ev.WhichOneof("payload")
-        if kind == "permission_request":
-            self._answer_later(stream, ev.permission_request.request_id,
-                               self._answer_permission(stream, ev))
+        if stream.child:
+            await self._handle_child(stream, ev, kind)
             return
-        if kind == "confirmation_request":
-            self._answer_later(stream, ev.confirmation_request.request_id,
-                               self._answer_confirmation(stream, ev))
-            return
-        if kind == "plugin_prompt":
-            self._answer_later(stream, ev.plugin_prompt.request_id,
-                               self._answer_prompt(stream, ev))
+
+        # Every submission (and the ambient scope) folds every event, in order.
+        owners = frozenset(sub.request_id for sub in list(self._subs.values()) if sub.observe(ev))
+        ambient = self._ambient.observe(ev)
+        ours = bool(owners) or ambient
+
+        if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
+            if ours:
+                self._answer(stream, ev, kind)
             return
         if kind == "prompt_resolved":
             task = self._pending.pop((stream.session_id, ev.prompt_resolved.request_id), None)
             if task is not None:
                 task.cancel()  # another client answered first
             return
+
         try:
             items = _convert.server_event(ev, stream.assembler,
                                           partial=self.options.include_partial_messages)
-            is_main = not stream.child and ev.session_id in ("", self.session_id)
             for item in items:
-                if is_main and isinstance(item, t.ErrorEvent):
+                if isinstance(item, t.ErrorEvent) and owners:
                     self._turn_errors.append(item.message)
-                if is_main and isinstance(item, t.ResultMessage):
+                if isinstance(item, t.ResultMessage) and owners:
                     item.errors, self._turn_errors = self._turn_errors, []
-                if stream.child and not self.options.include_subagent_messages:
-                    continue
-                self._enqueue(item)
+                self._enqueue(item, owners)
         finally:
-            # After its SubagentStarted is queued (the child's output must not
-            # precede it), and always: an unattached child is terminated.
-            if kind == "subagent_started":
-                await self._attach_child(ev.subagent_started.child_session_id)
+            # After the launch is queued (its output must not precede it), and
+            # always: an owned run of ours is ours to follow.
+            if kind == "session_launched" and ev.session_launched.owned and ours:
+                await self._attach_child(ev.session_launched.session_id)
 
-        if stream.child and kind in ("turn_completed", "session_ended"):
-            # Like `minimal -p`: a child is followed through its turn, then
-            # detached (the server keeps it, and its result reaches the parent).
-            task = asyncio.create_task(stream.close(None))
-            self._background.add(task)
-            task.add_done_callback(self._background.discard)
+        if kind == "session_ended":
+            # A client obligation: an open stream counts as attached and
+            # holds the server up. Half-close; the reader drains to EOF.
+            self._spawn(self._main.half_close())
+        for sub in list(self._subs.values()):
+            if sub.cancel_wanted:
+                await self._send_pending_cancel(sub)
+
+    async def _handle_child(self, stream: _Stream, ev: pb.ServerEvent, kind: str | None) -> None:
+        if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
+            self._answer(stream, ev, kind)  # an owned run of ours: its prompts are ours
+            return
+        if kind == "prompt_resolved":
+            task = self._pending.pop((stream.session_id, ev.prompt_resolved.request_id), None)
+            if task is not None:
+                task.cancel()
+            return
+        # A launch inside the unit is announced on the root's stream too,
+        # which queues and attaches it once; only one outside any unit is
+        # the child's alone.
+        unit_launch = ((kind == "session_launched" and ev.session_launched.root_session_id)
+                       or (kind == "session_launch_ended"
+                           and ev.session_launch_ended.root_session_id))
+        if (kind == "background_task"
+                or (kind == "session_launched" and ev.session_launched.owned)):
+            stream.detached = True
+        if not unit_launch and self.options.include_subagent_messages:
+            owners = frozenset(rid for rid, sub in self._subs.items()
+                               if sub.owns_run(stream.session_id))
+            for item in _convert.server_event(ev, stream.assembler,
+                                              partial=self.options.include_partial_messages):
+                self._enqueue(item, owners)
+        if kind == "session_launched" and ev.session_launched.owned and not unit_launch:
+            await self._attach_child(ev.session_launched.session_id)
+        # Followed through its turn (and, if it started detached work, until
+        # it settles), then detached: the server keeps it, and its result
+        # reaches its launcher.
+        if (kind in ("session_ended", "session_idle")
+                or (kind == "turn_completed" and not stream.detached)):
+            self._spawn(stream.close(None))
 
     async def _attach_child(self, child_id: str) -> None:
-        if child_id in self._children or self._closed:
+        if child_id in self._attached or self._closed:
             return
+        self._attached.add(child_id)
+        # Reported to whichever of this client's submissions launched it.
+        owners = frozenset(rid for rid, sub in self._subs.items() if sub.owns_run(child_id))
         child = _Stream(self, child_id, child=True)
         self._children[child_id] = child
         try:
@@ -486,21 +682,30 @@ class Session:
         except (grpc.aio.AioRpcError, SessionEnded) as error:
             self._children.pop(child_id, None)
             self._enqueue(t.ErrorEvent(self.session_id,
-                                       f"could not attach subagent {child_id}: {error}",
-                                       "transport"))
+                                       f"could not attach launched run {child_id}: {error}",
+                                       "transport"), owners)
             return
         try:
             await self._client._session_attached(child_id, parent=self.session_id)
         except Exception as error:  # noqa: BLE001 -- the child runs; only its SDK tools may not
-            log.warning("minimal_sdk: routing subagent %s's tool calls failed: %s",
+            log.warning("minimal_sdk: routing launched run %s's tool calls failed: %s",
                         child_id, error)
             self._enqueue(t.ErrorEvent(
                 self.session_id,
-                f"subagent {child_id}'s SDK tool calls could not be routed here: {error}",
-                "sdk"))
+                f"launched run {child_id}'s SDK tool calls could not be routed here: {error}",
+                "sdk"), owners)
 
-    def _answer_later(self, stream: _Stream, request_id: str, coro: Awaitable[None]) -> None:
-        key = (stream.session_id, request_id)
+    def _answer(self, stream: _Stream, ev: pb.ServerEvent, kind: str) -> None:
+        request = getattr(ev, kind)
+        key = (stream.session_id, request.request_id)
+        if key in self._pending:
+            return  # replayed after a resync: already being answered
+        if kind == "permission_request":
+            coro = self._answer_permission(stream, ev)
+        elif kind == "confirmation_request":
+            coro = self._answer_confirmation(stream, ev)
+        else:
+            coro = self._answer_prompt(stream, ev)
 
         async def run() -> None:
             try:
@@ -510,7 +715,7 @@ class Session:
             except SessionEnded:
                 pass  # the stream went away; the request dies with it
             except Exception:  # noqa: BLE001 -- a bug here must be visible
-                log.exception("minimal_sdk: answering request %s failed", request_id)
+                log.exception("minimal_sdk: answering request %s failed", request.request_id)
             finally:
                 if self._pending.get(key) is task:
                     del self._pending[key]
@@ -549,7 +754,9 @@ class Session:
 
     async def _answer_confirmation(self, stream: _Stream, ev: pb.ServerEvent) -> None:
         request = _convert.confirmation_request(ev)
-        chosen = ""
+        # No answer is an ERROR now ("was not confirmed"): back out with the
+        # request's own safe option unless the callback picks a listed one.
+        chosen = request.safe_option
         if self.options.on_confirmation is not None:
             try:
                 answer = await _invoke(self.options.on_confirmation, request)

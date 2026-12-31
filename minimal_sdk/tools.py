@@ -38,6 +38,9 @@ log = logging.getLogger("minimal_sdk")
 PLUGIN = "sdk-tools"
 PROTOCOL = 1
 READY_TIMEOUT = 10.0
+# A server that refuses a client after `ready` (a lost toolset race) ends its
+# subscription right after it: wait this long for that before calling it ready.
+READY_SETTLE = 0.3
 REFUSAL_RETRY = 3.0  # a restarted client may race its own previous connection
 # The sdk-tools plugin's naming rules (minimal's plugins/server/sdk-tools/naming.cpp):
 # provider-safe characters, no "__" (the separator), no trailing "_"; the full
@@ -321,6 +324,18 @@ class ToolHost:
             if self._failure is not None:
                 raise self._failure
             raise MinimalError("the sdk-tools subscription never became ready")
+        # A lost toolset race reads as `ready` followed at once by a clean
+        # end of the stream; the reconnect is then refused for good.
+        await asyncio.sleep(READY_SETTLE)
+        deadline = asyncio.get_running_loop().time() + READY_TIMEOUT
+        while self.token is None:
+            if self._failure is not None or self._loop_task.done():
+                await self.close()
+                raise self._failure or MinimalError("the sdk-tools subscription ended")
+            if asyncio.get_running_loop().time() > deadline:
+                await self.close()
+                raise MinimalError("the sdk-tools subscription did not stay ready")
+            await asyncio.sleep(0.05)
 
     async def close(self) -> None:
         self._closing = True
@@ -339,6 +354,8 @@ class ToolHost:
             self._loop_task = None
 
     async def bind(self, session_id: str) -> None:
+        if self._failure is not None and self._loop_task is not None and self._loop_task.done():
+            raise self._failure  # the server stopped serving these toolsets for good
         self._bound.add(session_id)
         if self.token is not None:
             await self._client.plugin_call(PLUGIN, "bind",
@@ -364,18 +381,26 @@ class ToolHost:
             try:
                 async for message in self._client.plugin_subscribe(PLUGIN, "serve", payload):
                     attempt = 0
-                    refused_since = None
+                    if isinstance(message, dict) and message.get("type") == "ready":
+                        refused_since = None
                     if await self._on_message(message) is False:
                         return
+                # A clean end: the server dropped this client (shutting down,
+                # or it lost a toolset race). Reconnect; a refusal says which.
+                if not self._closing:
+                    log.info("minimal_sdk: sdk-tools ended this client's subscription")
             except PluginRefused as error:
-                # Usually our own previous connection, not yet noticed as gone.
+                # Usually our own previous connection, not yet noticed as gone;
+                # past the retry window, another client serves these toolset
+                # names with different tools -- fatal, surfaced on bind.
                 now = loop.time()
                 refused_since = refused_since or now
                 if now - refused_since > REFUSAL_RETRY:
                     self._failure = error
-                    if not self._ready.is_set():
-                        return
+                    self.token = None
+                    self._ready.clear()
                     log.error("minimal_sdk: sdk-tools refused the toolsets: %s", error)
+                    return
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 -- reconnect on transport errors
@@ -386,6 +411,7 @@ class ToolHost:
             if self._closing:
                 return
             self.token = None
+            self._ready.clear()
             delay = RECONNECT_BACKOFF[min(attempt, len(RECONNECT_BACKOFF) - 1)]
             attempt += 1
             await asyncio.sleep(delay)

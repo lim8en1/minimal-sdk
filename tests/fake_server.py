@@ -40,6 +40,14 @@ def text_reply(text: str, stop: int = cpb.STOP_REASON_END_TURN) -> list[dict[str
     ]
 
 
+def launched(child: str, by: str = "s1", *, owned: bool = True, root: str = "s1",
+             depth: int = 1) -> dict[str, Any]:
+    """A SessionLaunchedEvent payload: `child` launched by `by` (owned by default)."""
+    return {"session_launched": pb.SessionLaunchedEvent(
+        session_id=child, launched_by_session_id=by, root_session_id=root, depth=depth,
+        owned=owned)}
+
+
 def turn_completed(stop: int = cpb.STOP_REASON_END_TURN, **kw: Any) -> dict[str, Any]:
     return {"turn_completed": pb.TurnCompletedEvent(stop_reason=stop,
                                                     usage=cpb.Usage(input_tokens=3,
@@ -53,6 +61,11 @@ class FakeStream:
         self.first = first
         self.session_id = first.session_id
         self.received: list[pb.ClientEvent] = [first]
+        # Like the real server: a chat turn read is announced (TurnQueued,
+        # echoing its request id) and started (TurnStarted) before the script
+        # sees it. A script testing other orderings turns this off.
+        self.auto_turn = True
+        self.turn_id = 0  # the last announced turn's id
 
     async def recv(self) -> pb.ClientEvent | None:
         event = await self.context.read()
@@ -60,7 +73,19 @@ class FakeStream:
             return None
         self.received.append(event)
         self.service.client_events.append(event)
+        if self.auto_turn and event.WhichOneof("payload") == "chat_turn":
+            await self.announce_turn(event)
         return event
+
+    async def announce_turn(self, event: pb.ClientEvent, *, start: bool = True) -> int:
+        self.service.turn_ids[self.session_id] = self.service.turn_ids.get(self.session_id, 0) + 1
+        self.turn_id = self.service.turn_ids[self.session_id]
+        await self.send(turn_queued=pb.TurnQueuedEvent(
+            turn_id=self.turn_id, text=event.chat_turn.text,
+            request_id=event.chat_turn.request_id))
+        if start:
+            await self.send(turn_started=pb.TurnStartedEvent(turn_id=self.turn_id))
+        return self.turn_id
 
     async def recv_kind(self, kind: str) -> pb.ClientEvent:
         while True:
@@ -105,7 +130,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.create_requests: list[pb.CreateSessionRequest] = []
         self.client_events: list[pb.ClientEvent] = []
         self.streams: list[FakeStream] = []
-        self.pings = 0
+        self.turn_ids: dict[str, int] = {}  # per-session turn counter
+        self.presence_holds = 0
         self.plugin_calls: list[pb.PluginCallRequest] = []
         self.plugin_handler: Callable[[pb.PluginCallRequest], str] | None = None
         # A scripted sdk-tools plugin: subscribers to "serve", calls by method.
@@ -114,6 +140,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.fork_requests: list[pb.ForkSessionRequest] = []
         self.listed: list[pb.SessionSummary] = []
         self.server_info_status: grpc.StatusCode | None = None
+        self.presence_status: grpc.StatusCode | None = None
+        self.presence_details = ""
         self.plugin_status: grpc.StatusCode | None = None
         self._next = 0
 
@@ -155,6 +183,15 @@ class FakeService(pb_grpc.SessionServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "no such subscription")
         if tools.refuse_serve:
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, tools.refuse_serve)
+        if tools.lose_race:
+            # The 1.2 plugin's lost race: `ready`, then a clean end of the
+            # stream; every later serve is refused.
+            if tools.serves:
+                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, tools.lose_race)
+            tools.serves.append(json.loads(request.json_payload))
+            yield pb.PluginCallResponse(payload=json.dumps(
+                {"type": "ready", "token": "lost", "protocol": 1}))
+            return
         tools.serves.append(json.loads(request.json_payload))
         queue: asyncio.Queue = asyncio.Queue()
         tools.queues.append(queue)
@@ -172,9 +209,15 @@ class FakeService(pb_grpc.SessionServiceServicer):
             await context.abort(self.server_info_status, "scripted failure")
         return pb.ServerInfo(version="test", abi_tag="fake", pid=1)
 
-    async def Ping(self, request: Any, context: Any) -> Any:
-        self.pings += 1
-        return pb.PingResponse()
+    async def Presence(self, request: Any, context: Any) -> Any:
+        if self.presence_status is not None:
+            await context.abort(self.presence_status, self.presence_details)
+        self.presence_holds += 1
+        try:
+            yield pb.PresenceEvent()
+            await asyncio.Event().wait()  # held until the client goes
+        finally:
+            self.presence_holds -= 1
 
     async def GetMessages(self, request: pb.GetMessagesRequest, context: Any) -> Any:
         rows = self.stored.get(request.session_id, [])
@@ -189,7 +232,12 @@ class FakeService(pb_grpc.SessionServiceServicer):
         if request.HasField("before_id"):
             cursor = (-request.before_updated_at, request.before_id)
             ordered = [s for s in ordered if (-s.updated_at_unix_ms, s.session_id) > cursor]
-        return pb.ListSessionsResponse(sessions=ordered[:min(request.limit or 2, 2)])
+        page = ordered[:min(request.limit or 2, 2)]
+        response = pb.ListSessionsResponse(sessions=page)
+        if len(ordered) > len(page):  # only next_cursor says there is more
+            response.next_cursor.updated_at_unix_ms = page[-1].updated_at_unix_ms
+            response.next_cursor.session_id = page[-1].session_id
+        return response
 
     async def ListCommands(self, request: Any, context: Any) -> Any:
         return pb.ListCommandsResponse(commands=[
@@ -220,6 +268,7 @@ class FakeSdkTools:
         self.fail_bind: Callable[[str], bool] = lambda session_id: False
         self.result_event: asyncio.Event | None = None
         self.refuse_serve: str | None = None
+        self.lose_race: str | None = None  # the refusal text, when set
         self.ready_protocol = 1
 
     async def call(self, request: pb.PluginCallRequest, context: Any) -> str:

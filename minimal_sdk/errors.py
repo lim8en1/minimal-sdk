@@ -29,6 +29,19 @@ class SessionEnded(MinimalError):
     """The session's stream is closed: the session ended server-side, or was closed here."""
 
 
+class TurnRefused(MinimalError):
+    """The server refused this client's submission (its ErrorEvent says why)."""
+
+
+class TurnWithdrawn(MinimalError):
+    """This client's queued turn was withdrawn by another client before it ran."""
+
+
+class EventsLost(MinimalError):
+    """A gap in the stream swallowed part of this client's turn; what it did is
+    in the stored transcript (Session.messages())."""
+
+
 class NotFound(MinimalError):
     """The server has no such thing (a session id, typically)."""
 

@@ -20,7 +20,7 @@ from minimal_sdk import (
 )
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
-from .fake_server import FakeStream, turn_completed
+from .fake_server import FakeStream, turn_completed, launched
 
 
 def on_fake(fake, coro):
@@ -196,7 +196,7 @@ async def test_tool_host_binds_subagent_children(fake, options):
 
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(child_session_id="kid"))
+        await stream.send(**launched("kid"))
         await asyncio.sleep(0.2)
         await stream.send(**turn_completed())
         await stream.send(session_idle=pb.SessionIdleEvent())

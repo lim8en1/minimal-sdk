@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _paths
-from .tools import Toolset
+from .tools import Toolset, _check_name
 
 
 # Frontmatter keys the SDK owns: `extra` may not override them (the name must
@@ -68,6 +68,7 @@ class AgentDefinition:
             "plugins": list(self.plugins),
             "tool_sources": tool_sources,
         }
+        _check_sdk_tools_slices(self.plugins)
         clash = RESERVED_KEYS & set(self.extra)
         if clash:
             raise ValueError(f"AgentDefinition.extra may not set {sorted(clash)}")
@@ -108,3 +109,32 @@ class AgentDefinition:
                 Path(tmp).unlink(missing_ok=True)
                 raise
         return name
+
+
+def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
+    """An sdk-tools permission key that matches nothing fails the session on
+    the server (minimal 1.2): refuse it here, with the server's rules --
+    "tools" keys are whole sdk__<toolset>__<tool> names (no globs),
+    "toolsets" keys toolset names; "//" keys are comments."""
+    for entry in plugins:
+        if not isinstance(entry, dict) or "sdk-tools" not in entry:
+            continue
+        slice_ = entry["sdk-tools"]
+        if not isinstance(slice_, dict):
+            raise ValueError("plugins: sdk-tools takes {toolsets: {...}, tools: {...}}")
+        for key in slice_:
+            if key not in ("toolsets", "tools") and not str(key).startswith("//"):
+                raise ValueError(f"plugins: sdk-tools: unknown key {key!r}")
+        for name in slice_.get("toolsets", {}) or {}:
+            if not str(name).startswith("//"):
+                _check_name("toolset", str(name))
+        for name in slice_.get("tools", {}) or {}:
+            name = str(name)
+            if name.startswith("//"):
+                continue
+            parts = name.split("__")
+            if len(parts) != 3 or parts[0] != "sdk":
+                raise ValueError(f"plugins: sdk-tools tools {name!r}: not an "
+                                 "sdk__<toolset>__<tool> name (rules match whole names, no globs)")
+            _check_name("toolset", parts[1])
+            _check_name("tool", parts[2])

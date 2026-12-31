@@ -18,6 +18,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
+from typing import Any
 
 import grpc
 
@@ -31,6 +32,9 @@ PROBE_TIMEOUT = 2.0  # kServerProbeTimeout
 STARTUP_TIMEOUT = 25.0  # kServerStartupTimeout
 LOCK_WAIT = 25.0
 POLL_INTERVAL = 0.25
+PRESENCE_CONFIRM = 5.0  # kPresenceConfirmDeadline
+MAX_HANDOVERS = 2  # kMaxServerHandovers
+DRAINING_DETAIL = "minimal.server.draining"  # common::kServerDrainingDetail
 
 CHANNEL_OPTIONS = [
     ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES),
@@ -155,10 +159,13 @@ async def ensure_server(
     *,
     autospawn: bool = True,
     server_bin: str | os.PathLike[str] | None = None,
-) -> None:
-    """Return once `target` accepts connections, spawning a server if allowed."""
+) -> bool:
+    """Return once `target` accepts connections, spawning a server if allowed.
+
+    Returns whether this call started the server.
+    """
     if await _probe(target, PROBE_TIMEOUT):
-        return
+        return False
     socket = _paths.socket_path_of(target)
     if not autospawn or socket is None:
         raise ServerUnavailable(f"no minimal server is reachable at {target}")
@@ -185,7 +192,7 @@ async def ensure_server(
         # Re-probe under the lock: the previous holder may have just finished.
         # No socket file means nothing listens -- skip the probe's timeout.
         if socket.exists() and await _probe(target, PROBE_TIMEOUT):
-            return
+            return False
         log = data / "server-spawn.log"
         log_start = log.stat().st_size if log.exists() else 0
         process, read_end = _spawn(binary, socket, log)
@@ -193,7 +200,7 @@ async def ensure_server(
             deadline = time.monotonic() + STARTUP_TIMEOUT
             while time.monotonic() < deadline:
                 if await _probe(target, POLL_INTERVAL):
-                    return
+                    return True
                 if _pipe_closed(read_end) or process.poll() is not None:
                     raise ServerUnavailable(
                         f"minimal-server exited during startup:\n{_log_tail(log, log_start)}"
@@ -206,6 +213,60 @@ async def ensure_server(
             os.close(read_end)
     finally:
         lock.release()
+
+
+class ServerDraining(Exception):
+    """The server turned the hold away: it is shutting down (or already gone)."""
+
+
+async def hold_presence(stub: pb_grpc.SessionServiceStub) -> Any:
+    """Open the Presence stream and wait for its one confirming event.
+
+    The returned call must be held for the client's lifetime: the server
+    stays up while a client holds Presence, and exits soon after the last
+    one goes. UNAVAILABLE ("minimal.server.draining", or nothing there any
+    more) raises ServerDraining; UNIMPLEMENTED means a server older than 1.2.
+    """
+    call = stub.Presence(pb.PresenceRequest())
+    try:
+        first = await asyncio.wait_for(call.read(), PRESENCE_CONFIRM)
+    except asyncio.TimeoutError:
+        call.cancel()
+        raise ServerUnavailable("the server did not confirm this client's presence") from None
+    except grpc.aio.AioRpcError as error:
+        if error.code() == grpc.StatusCode.UNIMPLEMENTED:
+            raise VersionMismatch("the server predates minimal 1.2 (no Presence); "
+                                  "this SDK needs minimal 1.2 or later") from error
+        if error.code() == grpc.StatusCode.UNAVAILABLE:
+            raise ServerDraining(error.details() or "") from error
+        raise
+    if first is grpc.aio.EOF:
+        raise ServerDraining("the presence stream closed at once")
+    return call
+
+
+async def wait_for_next_server(target: str, budget_end: float) -> None:
+    """After a hold was turned away: wait until the exiting server is gone.
+
+    An exiting server holds the spawn lock until it is gone, so once the lock
+    is free the socket names nothing or the next server; ensure_server then
+    reaches or starts it. If the lock frees while the old listener still
+    accepts (a shutdown that gave up waiting for it), wait for the socket to
+    stop accepting too.
+    """
+    socket = _paths.socket_path_of(target)
+    if socket is None:
+        raise ServerUnavailable(f"the server at {target} is shutting down")
+    lock = _SpawnLock(socket)
+    while not lock.try_acquire():
+        if time.monotonic() >= budget_end:
+            raise ServerUnavailable(f"the server at {target} did not finish shutting down")
+        await asyncio.sleep(POLL_INTERVAL)
+    lock.release()
+    while socket.exists() and await _probe(target, POLL_INTERVAL):
+        if time.monotonic() >= budget_end:
+            raise ServerUnavailable(f"the server at {target} did not finish shutting down")
+        await asyncio.sleep(POLL_INTERVAL)
 
 
 async def check_server(stub: pb_grpc.SessionServiceStub) -> pb.ServerInfo | None:

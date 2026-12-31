@@ -17,7 +17,7 @@ from minimal_sdk import (
     SessionEndedEvent,
     SessionIdle,
     StreamEvent,
-    SubagentStarted,
+    SessionLaunched,
     TextBlock,
     ToolUseBlock,
     query,
@@ -25,7 +25,7 @@ from minimal_sdk import (
 from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
-from .fake_server import FakeStream, text_reply, turn_completed
+from .fake_server import FakeStream, text_reply, turn_completed, launched
 
 pytestmark = pytest.mark.asyncio
 
@@ -227,8 +227,7 @@ async def test_subagent_child_is_attached_and_merged(fake, options):
 
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(
-            child_session_id="c1", task="explore", blocking=True))
+        await stream.send(**launched("c1"))
         # wait for the client to attach the child before finishing
         for _ in range(100):
             if child_streams:
@@ -251,7 +250,7 @@ async def test_subagent_child_is_attached_and_merged(fake, options):
     items = await collect(query("delegate", options))
 
     assert child_streams and child_streams[0].first.WhichOneof("payload") == "attach"
-    assert any(isinstance(i, SubagentStarted) and i.child_session_id == "c1" for i in items)
+    assert any(isinstance(i, SessionLaunched) and i.launched_session_id == "c1" for i in items)
     child_msgs = [i for i in items if isinstance(i, AssistantMessage) and i.session_id == "c1"]
     assert [m.text for m in child_msgs] == ["child says hi"]
     # parent's turn ended, but detached work was seen: the response runs to idle
@@ -263,7 +262,7 @@ async def test_subagent_child_is_attached_and_merged(fake, options):
 async def test_subagent_messages_can_be_hidden(fake, options):
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(subagent_started=pb.SubagentStartedEvent(child_session_id="c1"))
+        await stream.send(**launched("c1"))
         await asyncio.sleep(0.3)
         await stream.send(**turn_completed())
         await stream.send(session_idle=pb.SessionIdleEvent())
