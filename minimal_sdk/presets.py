@@ -25,6 +25,7 @@ from .tools import Toolset, _check_name
 # Frontmatter keys the SDK owns: `extra` may not override them (the name must
 # equal the file stem, and the rest is what makes the preset work at all).
 RESERVED_KEYS = frozenset({"name", "hidden", "tools", "plugins", "tool_sources"})
+# tool_config is merged (node schemas go into it), not reserved.
 
 
 @dataclass
@@ -48,6 +49,11 @@ class AgentDefinition:
     toolsets: list[Toolset | str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     model: str | None = None
+    # A node (minimal's `node` plugin): the prompt must satisfy input_schema
+    # (else the turn is rejected), and the turn ends through submit_result
+    # with a result matching output_schema -- or report_failure.
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def toolset_names(self) -> list[str]:
@@ -74,7 +80,21 @@ class AgentDefinition:
             raise ValueError(f"AgentDefinition.extra may not set {sorted(clash)}")
         if self.model:
             front["model"] = self.model
-        front.update(self.extra)
+        extra = dict(self.extra)
+        tool_config = dict(extra.pop("tool_config", None) or {})
+        if self.input_schema is not None or self.output_schema is not None:
+            node = dict(tool_config.get("node") or {})
+            if self.input_schema is not None:
+                node["input_schema"] = self.input_schema
+            if self.output_schema is not None:
+                node["output_schema"] = self.output_schema
+                # The turn ends only through a tool call: submit_result or
+                # report_failure, never a plain answer.
+                extra.setdefault("tool_choice", "final")
+            tool_config["node"] = node
+        if tool_config:
+            front["tool_config"] = tool_config
+        front.update(extra)
         # JSON is valid YAML flow style, keys included: no quoting rules to get wrong.
         lines = [f"{json.dumps(str(key))}: {json.dumps(value)}" for key, value in front.items()]
         return "---\n" + "\n".join(lines) + "\n---\n\n" + self.prompt.rstrip() + "\n"

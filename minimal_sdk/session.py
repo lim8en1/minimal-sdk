@@ -36,7 +36,7 @@ from . import _convert
 from . import types as t
 from ._proto.minimal.v1 import session_service_pb2 as pb
 from ._scope import OwnTurnScope, Role, Submission
-from .errors import EventsLost, SessionEnded, TurnRefused, TurnWithdrawn
+from .errors import EventsLost, ReadOnly, SessionEnded, TurnRefused, TurnWithdrawn
 
 if TYPE_CHECKING:
     from .client import MinimalClient
@@ -283,8 +283,12 @@ class Session:
     """
 
     def __init__(self, client: MinimalClient, info: SessionInfo, options: t.Options,
-                 role: Role = Role.OWNER) -> None:
+                 role: Role = Role.OWNER, *, observer: bool = False) -> None:
         self._client = client
+        # An observer (MinimalClient.watch) reads everything and writes
+        # nothing: it answers no prompt and follows no launched run.
+        self._observer = observer
+        self._result_waiters: dict[str, asyncio.Future[t.CommandResult]] = {}
         self.info = info
         self.options = options
         self.role = role
@@ -317,7 +321,60 @@ class Session:
         return self._ended
 
     async def _start(self) -> None:
-        await self._main.open()
+        await self._main.open(pb.Attach.OBSERVER if self._observer else pb.Attach.DRIVER)
+
+    @property
+    def observing(self) -> bool:
+        """A watched session: read-only until promote()."""
+        return self._observer
+
+    async def _write(self, event: pb.ClientEvent) -> None:
+        if self._observer:
+            raise ReadOnly("this session is watched (read-only): promote() it to drive")
+        await self._main.write(event)
+
+    async def promote(self) -> Session:
+        """Take a watched session over: attach as a driver on the same stream.
+
+        From here it is a normal session of a client that joined it (another
+        client may still be driving it too).
+        """
+        if self._observer:
+            await self._main.write(pb.ClientEvent(attach=pb.Attach(mode=pb.Attach.DRIVER)))
+            self._observer = False
+            self.role = Role.GUEST
+        return self
+
+    async def set_model(self, model: str) -> t.CommandResult:
+        """Switch the session's model ("<provider>/<model>"; "" = the server
+        default). Lands at a turn boundary; raises RpcFailed if refused."""
+        return await self._switch(pb.ClientEvent(set_model=pb.SetModel(model=model)), "set_model")
+
+    async def set_agent(self, agent: Any) -> t.CommandResult:
+        """Switch the session's preset (a name or an AgentDefinition), keeping
+        its model. Lands at a turn boundary; raises RpcFailed if refused."""
+        name = self._client._agent_name(agent)
+        if not name:
+            raise ValueError("set_agent needs a preset")
+        return await self._switch(pb.ClientEvent(set_agent_preset=pb.SetAgentPreset(name=name)),
+                                  "set_agent_preset")
+
+    async def _switch(self, event: pb.ClientEvent, field_name: str) -> t.CommandResult:
+        from ._scope import unique_request_id
+        from .errors import RpcFailed
+
+        request_id = unique_request_id("switch")
+        getattr(event, field_name).request_id = request_id
+        waiter: asyncio.Future[t.CommandResult] = asyncio.get_running_loop().create_future()
+        self._result_waiters[request_id] = waiter
+        try:
+            await self._write(event)
+            result = await waiter
+        finally:
+            self._result_waiters.pop(request_id, None)
+        if result.status != "ok":
+            raise RpcFailed(result.message or f"{field_name} was refused")
+        return result
 
     # --- sending ------------------------------------------------------------
 
@@ -359,7 +416,7 @@ class Session:
 
     async def _send_submission(self, sub: Submission, event: pb.ClientEvent) -> None:
         try:
-            await self._main.write(event)
+            await self._write(event)
         except BaseException:
             self._subs.pop(sub.request_id, None)
             raise
@@ -391,43 +448,43 @@ class Session:
         if scope.in_turn:
             # Running: cancelled by its id -- done with the cancel.
             sub.cancel_wanted = False
-            await self._main.write(pb.ClientEvent(cancel=pb.CancelTurn(
+            await self._write(pb.ClientEvent(cancel=pb.CancelTurn(
                 include_queued=sub.cancel_include_queued, turn_id=scope.running_turn_id)))
         elif scope.turn_id is not None and not scope.started and not sub.cancel_queued_sent:
             # Queued: withdrawn -- unless the worker already popped it (the
             # server answers removed=false), so the cancel stays wanted and
             # follows the turn into its run.
             sub.cancel_queued_sent = True
-            await self._main.write(pb.ClientEvent(
+            await self._write(pb.ClientEvent(
                 cancel_queued_turn=pb.CancelQueuedTurn(turn_id=scope.turn_id)))
         # Otherwise not named yet: retried as the scope moves.
 
     async def cancel_queued(self, turn_id: int) -> None:
-        await self._main.write(pb.ClientEvent(
+        await self._write(pb.ClientEvent(
             cancel_queued_turn=pb.CancelQueuedTurn(turn_id=turn_id)))
 
     async def set_paused(self, paused: bool) -> None:
-        await self._main.write(pb.ClientEvent(set_paused=pb.SetPausedEvent(paused=paused)))
+        await self._write(pb.ClientEvent(set_paused=pb.SetPausedEvent(paused=paused)))
 
     async def set_permission_mode(
         self, mode: t.PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"]
     ) -> None:
-        await self._main.write(pb.ClientEvent(set_run_mode=pb.SetRunModeEvent(
+        await self._write(pb.ClientEvent(set_run_mode=pb.SetRunModeEvent(
             run_mode=RUN_MODES[t.PermissionMode(mode)])))
 
     async def background_tools(self) -> None:
         """Move every backgroundable running tool call to the background."""
-        await self._main.write(pb.ClientEvent(background_tools=pb.BackgroundToolCalls()))
+        await self._write(pb.ClientEvent(background_tools=pb.BackgroundToolCalls()))
 
     async def rewind(self, target_seq: int) -> None:
         """Discard the active transcript from the user message at target_seq on."""
-        await self._main.write(pb.ClientEvent(rewind=pb.RewindRequest(target_seq=target_seq)))
+        await self._write(pb.ClientEvent(rewind=pb.RewindRequest(target_seq=target_seq)))
 
     async def rewind_step(self) -> None:
-        await self._main.write(pb.ClientEvent(rewind=pb.RewindRequest(step=True)))
+        await self._write(pb.ClientEvent(rewind=pb.RewindRequest(step=True)))
 
     async def redo(self) -> None:
-        await self._main.write(pb.ClientEvent(rewind=pb.RewindRequest(redo=True)))
+        await self._write(pb.ClientEvent(rewind=pb.RewindRequest(redo=True)))
 
     # --- reading ------------------------------------------------------------
 
@@ -541,6 +598,11 @@ class Session:
                 keep.append(entry)
         self._held.extend(keep)
 
+    async def set_retention(self, retention_class: str) -> SessionInfo:
+        """Change this session's retention class ("" = back to its default)."""
+        self.info = await self._client.set_retention(self.session_id, retention_class)
+        return self.info
+
     async def messages(
         self, *, limit: int = 0, before_seq: int | None = None, after_seq: int | None = None
     ) -> t.MessagePage:
@@ -551,10 +613,16 @@ class Session:
     # --- closing ------------------------------------------------------------
 
     async def close(self, mode: Literal["terminate", "detach"] = "terminate") -> None:
-        """End this client's streams. "terminate" stops the session; "detach" leaves it running."""
+        """End this client's streams. "terminate" stops the session; "detach" leaves it
+        running. A watched session always detaches: an observer stops nothing."""
         if self._closed:
             return
         self._closed = True
+        if self._observer:
+            mode = "detach"
+        for waiter in self._result_waiters.values():
+            if not waiter.done():
+                waiter.set_exception(SessionEnded("the session was closed"))
         end_mode = pb.EndSession.TERMINATE if mode == "terminate" else pb.EndSession.DETACH
         children = list(self._children)
         try:
@@ -604,9 +672,13 @@ class Session:
         ours = bool(owners) or ambient
 
         if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
-            if ours:
+            if ours and not self._observer:
                 self._answer(stream, ev, kind)
             return
+        if kind == "command_result":
+            waiter = self._result_waiters.get(ev.command_result.request_id)
+            if waiter is not None and not waiter.done():
+                waiter.set_result(_convert.command_result(ev.session_id, ev.command_result))
         if kind == "prompt_resolved":
             task = self._pending.pop((stream.session_id, ev.prompt_resolved.request_id), None)
             if task is not None:
@@ -625,13 +697,17 @@ class Session:
         finally:
             # After the launch is queued (its output must not precede it), and
             # always: an owned run of ours is ours to follow.
-            if kind == "session_launched" and ev.session_launched.owned and ours:
+            if (kind == "session_launched" and ev.session_launched.owned and ours
+                    and not self._observer):
                 await self._attach_child(ev.session_launched.session_id)
 
         if kind == "session_ended":
             # A client obligation: an open stream counts as attached and
             # holds the server up. Half-close; the reader drains to EOF.
             self._spawn(self._main.half_close())
+            for waiter in self._result_waiters.values():
+                if not waiter.done():
+                    waiter.set_exception(SessionEnded("the session ended"))
         for sub in list(self._subs.values()):
             if sub.cancel_wanted:
                 await self._send_pending_cancel(sub)

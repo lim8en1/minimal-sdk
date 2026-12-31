@@ -64,6 +64,178 @@ class CommandInfo:
     sensitive_args: bool = False
 
 
+def _member(m: pb.SessionStatus) -> t.MemberStatus:
+    return t.MemberStatus(
+        m.session_id, m.launched_by_session_id, m.root_session_id, m.depth, m.group_id,
+        m.project_root, m.name, m.agent_preset, m.agent_preset_display_name, m.model,
+        _convert.enum_name(pb.SessionLiveState, m.live_state, "SESSION_LIVE_STATE_"),
+        m.pending_prompt_kind, m.pending_prompt_request_id, m.paused, m.opened_at_unix_ms,
+        m.ended_at_unix_ms)
+
+
+def _group(g: pb.GroupSummary) -> t.GroupInfo:
+    options = {k: _convert.parse_json(v) for k, v in g.plugin_options.items()}
+    return t.GroupInfo(
+        g.group_id, g.name, g.project_root, g.tool, g.status, g.title, g.title_source,
+        g.output_path, g.retention_class, g.launched_by_session_id, g.member_count,
+        g.failed_count, g.live_count, g.created_at_unix_ms, g.last_activity_unix_ms,
+        g.deleted_at_unix_ms, options)
+
+
+def _encode_options(options: dict[str, Any] | None) -> dict[str, str]:
+    """plugin_options' wire shape: plugin -> a JSON object as text (None deletes, on update)."""
+    out: dict[str, str] = {}
+    for plugin, value in (options or {}).items():
+        if value is None:
+            out[plugin] = "null"
+        elif isinstance(value, str):
+            out[plugin] = value
+        elif isinstance(value, dict):
+            out[plugin] = json.dumps(value)
+        else:
+            raise TypeError(f"plugin_options[{plugin!r}] must be a dict or JSON text")
+    return out
+
+
+class Groups:
+    """Run groups: the sessions of one fan-out, with one status, title and
+    shared plugin options (e.g. a group budget) that every member inherits."""
+
+    def __init__(self, client: MinimalClient) -> None:
+        self._client = client
+
+    async def create(self, name: str = "", *, title: str | None = None,
+                     budget_usd: float | None = None,
+                     plugin_options: dict[str, Any] | None = None,
+                     idempotency_key: str = "", retention: str = "",
+                     cwd: str | os.PathLike[str] | None = None, tool: str = "sdk",
+                     launched_by: str = "") -> tuple[t.GroupInfo, bool]:
+        """Create a group (or, with an idempotency_key already used, return
+        that one): (group, created). budget_usd caps the whole group's spend
+        (cost-tracker's group_max_usd)."""
+        options = dict(plugin_options or {})
+        if budget_usd is not None:
+            cost = dict(options.get("cost-tracker") or {})
+            cost["group_max_usd"] = budget_usd
+            options["cost-tracker"] = cost
+        request = pb.CreateGroupRequest(
+            name=name, project_root=_project_root(cwd), tool=tool,
+            idempotency_key=idempotency_key, retention_class=retention,
+            launched_by_session_id=launched_by, plugin_options=_encode_options(options))
+        if title is not None:
+            request.title = title
+        response = await self._client._unary("CreateGroup", request)
+        return _group(response.group), response.created
+
+    async def get(self, ref: str, *, cwd: str | os.PathLike[str] | None = None) -> t.GroupInfo:
+        """A group by id, name, or "name@/project"."""
+        return _group(await self._client._unary("GetGroup", pb.GroupRef(
+            ref=ref, project_root=_project_root(cwd))))
+
+    async def list(self, *, cwd: str | os.PathLike[str] | None = None, all_dirs: bool = False,
+                   include_deleted: bool = False, limit: int = 0) -> AsyncIterator[t.GroupInfo]:
+        """Groups, most recently active first, paging as it goes."""
+        request = pb.ListGroupsRequest(project_root=_project_root(cwd),
+                                       include_all_dirs=all_dirs,
+                                       include_deleted=include_deleted, limit=limit)
+        while True:
+            response = await self._client._unary("ListGroups", request)
+            for group in response.groups:
+                yield _group(group)
+            if not response.HasField("next_cursor") or not response.groups:
+                return
+            request.before_last_activity = response.next_cursor.last_activity_unix_ms
+            request.before_id = response.next_cursor.group_id
+
+    async def update(self, ref: str, *, name: str | None = None, title: str | None = None,
+                     status: str | None = None, retention: str | None = None,
+                     budget_usd: float | None = None,
+                     plugin_options: dict[str, Any] | None = None,
+                     add_session_ids: list[str] | None = None,
+                     cwd: str | os.PathLike[str] | None = None) -> t.GroupInfo:
+        """Change what is given; plugin_options merge per plugin (None deletes one)."""
+        options = dict(plugin_options or {})
+        if budget_usd is not None:
+            cost = dict(options.get("cost-tracker") or {})
+            cost["group_max_usd"] = budget_usd
+            options["cost-tracker"] = cost
+        request = pb.UpdateGroupRequest(
+            group=pb.GroupRef(ref=ref, project_root=_project_root(cwd)),
+            add_session_ids=list(add_session_ids or []),
+            plugin_options=_encode_options(options))
+        for field_name, value in (("name", name), ("title", title), ("status", status),
+                                  ("retention_class", retention)):
+            if value is not None:
+                setattr(request, field_name, value)
+        return _group(await self._client._unary("UpdateGroup", request))
+
+    async def delete(self, ref: str, *, cwd: str | os.PathLike[str] | None = None) -> list[str]:
+        """Delete a group and its sessions (refused while any is live); the ids deleted."""
+        response = await self._client._unary("DeleteGroup", pb.GroupRef(
+            ref=ref, project_root=_project_root(cwd)))
+        return list(response.deleted_session_ids)
+
+
+def _totals(body: dict[str, Any]) -> t.CostTotals:
+    return t.CostTotals(
+        session_id=body.get("session_id", ""), group_id=body.get("group_id", ""),
+        cost=float(body.get("total_cost", 0.0)), cost_known=bool(body.get("total_cost_known", True)),
+        turns=int(body.get("turns", 0)), currency=body.get("currency", "USD"),
+        in_flight=bool(body.get("in_flight", False)), models=list(body.get("models", [])),
+        raw=body)
+
+
+class Costs:
+    """cost-tracker's totals: a session with its subagents, or a run group."""
+
+    def __init__(self, client: MinimalClient) -> None:
+        self._client = client
+
+    async def totals(self, session_id: str | None = None, *,
+                     group: str | None = None) -> t.CostTotals:
+        if (session_id is None) == (group is None):
+            raise ValueError("totals takes a session_id or a group, not both")
+        payload = {"session_id": session_id} if session_id else {"group": group}
+        return _totals(await self._client.plugin_call("cost-tracker", "totals", payload))
+
+    async def subscribe(self, session_id: str | None = None) -> AsyncIterator[t.CostTotals]:
+        """Totals as they change (every session's, or one session's, its
+        ancestors' pushes included when a child spends)."""
+        async for push in self._client.plugin_subscribe("cost-tracker", "totals"):
+            if not isinstance(push, dict) or push.get("type") != "totals":
+                continue
+            if session_id is not None and push.get("session_id") != session_id:
+                continue
+            yield _totals(push)
+
+
+class Trust:
+    """Whether a project directory's own content loads (AGENTS.md, .minimal/).
+
+    An untrusted directory's sessions run without them. The SDK never trusts
+    a directory on its own: deciding is the user's call.
+    """
+
+    def __init__(self, client: MinimalClient) -> None:
+        self._client = client
+
+    async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        answer = await self._client.plugin_call("trust", method, payload)
+        if isinstance(answer, dict) and "error" in answer:
+            raise MinimalError(f"trust {method}: {answer['error']}")
+        return answer
+
+    async def status(self, cwd: str | os.PathLike[str] | None = None) -> t.TrustStatus:
+        a = await self._call("status", {"project_root": _project_root(cwd)})
+        return t.TrustStatus(a.get("mode", ""), a.get("root", ""), a.get("decision", ""),
+                             a.get("found", ""))
+
+    async def decide(self, cwd: str | os.PathLike[str] | None, trust: bool) -> str:
+        """Record the user's answer for the directory; returns the decision."""
+        a = await self._call("decide", {"project_root": _project_root(cwd), "trust": trust})
+        return a.get("decision", "")
+
+
 def _enum_value(enum: Any, prefix: str, name: str) -> int:
     try:
         return enum.Value(prefix + name.upper())
@@ -79,13 +251,21 @@ def _origin(options: t.Options) -> int:
 def _run_limits(options: t.Options) -> dict[str, Any]:
     """CreateSessionRequest's per-stream run limits (max_steps, plugin_options)."""
     limits: dict[str, Any] = {}
+    plugin_options = dict(options.plugin_options)
+    if options.budget_usd is not None:
+        if options.budget_usd < 0:
+            raise ValueError("budget_usd must be >= 0 (0 = no budget for this run)")
+        cost = plugin_options.get("cost-tracker", {})
+        cost = json.loads(cost) if isinstance(cost, str) else dict(cost)
+        cost["max_usd"] = options.budget_usd
+        plugin_options["cost-tracker"] = cost
     if options.max_steps is not None:
         if options.max_steps < 0:
             raise ValueError("max_steps must be >= 0 (0 = the preset's steps)")
         limits["max_steps"] = options.max_steps
-    if options.plugin_options:
+    if plugin_options:
         encoded = {}
-        for plugin, value in options.plugin_options.items():
+        for plugin, value in plugin_options.items():
             if isinstance(value, str):
                 encoded[plugin] = value  # already a JSON object as text
             elif isinstance(value, dict):
@@ -335,7 +515,8 @@ class MinimalClient:
             name=opts.name or "", agent_preset=self._agent_name(opts.agent),
             project_root=_project_root(opts.cwd), run_mode=run_mode_for(opts),
             model=opts.model or "", signals=list(opts.signals), origin=_origin(opts),
-            **_run_limits(opts))
+            retention_class=opts.retention or "", group=opts.group or "",
+            launched_by_session_id=opts.launched_by or "", **_run_limits(opts))
         response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
         return await self._open(response.session, opts, created=True)
 
@@ -353,6 +534,7 @@ class MinimalClient:
         request = pb.CreateSessionRequest(
             session_id=session_id, agent_preset=self._agent_name(opts.agent),
             model=opts.model or "", run_mode=run_mode_for(opts), signals=list(opts.signals),
+            group=opts.group or "",
             **_run_limits(opts))  # per stream, like signals: re-supplied on resume
         try:
             response = await self._unary("CreateSession", request, CREATE_TIMEOUT)
@@ -505,6 +687,93 @@ class MinimalClient:
                                          args=pb.CommandArgs(positional=list(args),
                                                              raw=shlex.join(args))))
         return _convert.command_result("", response.result)
+
+    # --- monitoring ----------------------------------------------------------------
+
+    async def watch(self, session_id: str, options: t.Options | None = None) -> Session:
+        """Follow a live session read-only (an observer, like `minimal watch`).
+
+        It sees everything a driver does, answers nothing, does not block a
+        resume elsewhere and follows the session across one (a ResyncRequired
+        with reason "resumed", not an end). Writes raise ReadOnly until
+        `await session.promote()`. Closing it always detaches.
+        """
+        opts = self._merged(options, {})
+        summary = await self._unary("GetSession", pb.GetSessionRequest(session_id=session_id))
+        session = Session(self, SessionInfo.from_proto(summary), opts, Role.GUEST, observer=True)
+        await session._start()
+        self._sessions.append(session)
+        return session
+
+    async def watch_status(self, *, root_session_id: str | None = None,
+                           group: str | None = None) -> AsyncIterator[t.UnitStatus]:
+        """The live status of every session in a unit (a root session and all
+        it launched) or a run group, as it changes: a UnitStatus after the
+        first snapshot and after every change. No transcripts -- to answer a
+        member waiting on a prompt, attach() to it and the prompt is replayed.
+        """
+        if (root_session_id is None) == (group is None):
+            raise ValueError("watch_status takes root_session_id or group, not both")
+        if self._channel is None:
+            await self.connect()
+        # A oneof: set only the scope given (an empty group_id would select it).
+        request = (pb.WatchSessionsRequest(root_session_id=root_session_id)
+                   if root_session_id is not None else pb.WatchSessionsRequest(group_id=group))
+        call = self._stub.WatchSessions(request)
+        members: dict[str, t.MemberStatus] = {}
+        truncated = False
+        synced = False
+        try:
+            async for event in call:
+                kind = event.WhichOneof("payload")
+                if kind == "snapshot":
+                    members = {m.session_id: _member(m) for m in event.snapshot.members}
+                    truncated = event.snapshot.truncated
+                    synced = True
+                elif kind == "status":
+                    if event.status.removed:
+                        members.pop(event.status.session_id, None)
+                    else:
+                        members[event.status.session_id] = _member(event.status)
+                elif kind == "resync":
+                    synced = False  # a fresh snapshot follows
+                    continue
+                if synced:
+                    yield t.UnitStatus(list(members.values()), truncated)
+        except grpc.aio.AioRpcError as error:
+            if error.code() == grpc.StatusCode.CANCELLED:
+                return
+            raise from_rpc(error) from error
+        finally:
+            call.cancel()
+
+    # --- retention -----------------------------------------------------------------
+
+    async def retention_classes(self) -> dict[str, int]:
+        """The server's retention classes: name -> seconds (-1 forever, 0 purged at end)."""
+        response = await self._unary("ListRetentionClasses", pb.ListRetentionClassesRequest())
+        return {c.name: c.seconds for c in response.classes}
+
+    async def set_retention(self, session_id: str, retention_class: str) -> SessionInfo:
+        """Change a stored session's retention class ("" = back to its default)."""
+        summary = await self._unary("UpdateSession", pb.UpdateSessionRequest(
+            session_id=session_id, retention_class=retention_class))
+        return SessionInfo.from_proto(summary)
+
+    @property
+    def groups(self) -> Groups:
+        """Run groups: create/get/list/update/delete."""
+        return Groups(self)
+
+    @property
+    def costs(self) -> Costs:
+        """cost-tracker's totals for sessions and groups."""
+        return Costs(self)
+
+    @property
+    def trust(self) -> Trust:
+        """Project-directory trust (whether AGENTS.md / .minimal/ load)."""
+        return Trust(self)
 
     # --- generic plugin channel --------------------------------------------------
 

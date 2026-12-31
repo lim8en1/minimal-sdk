@@ -139,6 +139,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.stored: dict[str, list[pb.StoredMessage]] = {}
         self.fork_requests: list[pb.ForkSessionRequest] = []
         self.listed: list[pb.SessionSummary] = []
+        self.status_events: list[pb.SessionStatusEvent] = []
+        self.group_requests: list[Any] = []
         self.server_info_status: grpc.StatusCode | None = None
         self.presence_status: grpc.StatusCode | None = None
         self.presence_details = ""
@@ -203,6 +205,24 @@ class FakeService(pb_grpc.SessionServiceServicer):
             if message is None:
                 return
             yield pb.PluginCallResponse(payload=json.dumps(message))
+
+    async def GetSession(self, request: pb.GetSessionRequest, context: Any) -> Any:
+        return pb.SessionSummary(session_id=request.session_id, is_live=True,
+                                 live_state=pb.SESSION_LIVE_STATE_IDLE)
+
+    async def WatchSessions(self, request: pb.WatchSessionsRequest, context: Any) -> Any:
+        for event in self.status_events:
+            yield event
+
+    async def CreateGroup(self, request: pb.CreateGroupRequest, context: Any) -> Any:
+        self.group_requests.append(request)
+        return pb.CreateGroupResponse(created=True, group=pb.GroupSummary(
+            group_id="g1", name=request.name or "group", title=request.title,
+            plugin_options=dict(request.plugin_options)))
+
+    async def UpdateGroup(self, request: pb.UpdateGroupRequest, context: Any) -> Any:
+        self.group_requests.append(request)
+        return pb.GroupSummary(group_id=request.group.ref, name="group")
 
     async def GetServerInfo(self, request: Any, context: Any) -> Any:
         if self.server_info_status is not None:

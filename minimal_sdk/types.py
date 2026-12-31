@@ -105,6 +105,33 @@ class MessagePage:
     pruned: bool = False  # empty because retention purged the transcript
 
 
+@dataclass(frozen=True)
+class Stop:
+    """A plugin's stop: a stable `plugin.code` scripts can match on.
+
+    Bundled codes (minimal 1.2): cost-tracker.run_budget, .run_budget_unchecked,
+    .group_budget, .group_budget_unchecked; repetition-guard.repeated_response,
+    .repeated_round.
+    """
+
+    plugin: str
+    code: str
+
+    def __str__(self) -> str:
+        return f"{self.plugin}.{self.code}"
+
+    @property
+    def budget_exceeded(self) -> bool:
+        """A run or group budget was reached (or could not be checked: fails closed)."""
+        return self.plugin == "cost-tracker" and self.code.split("_unchecked")[0] in (
+            "run_budget", "group_budget")
+
+    @property
+    def looping(self) -> bool:
+        """The model was cut off repeating itself."""
+        return self.plugin == "repetition-guard"
+
+
 @dataclass
 class ResultMessage:
     """End of one turn (TurnCompletedEvent).
@@ -129,6 +156,13 @@ class ResultMessage:
     # stable stop code (e.g. "cost-tracker", "run_budget") -- match on these.
     stop_plugin: str = ""
     stop_code: str = ""
+    # query(..., output_type=T): the result converted to T.
+    output: Any = None
+
+    @property
+    def stop(self) -> Stop | None:
+        """Which plugin stopped the turn, and why (stop_reason "guarded")."""
+        return Stop(self.stop_plugin, self.stop_code) if self.stop_code else None
 
     @property
     def is_error(self) -> bool:
@@ -515,6 +549,15 @@ class Options:
     # "headless" (default) or "interactive": the server's retention default
     # for the sessions this client creates follows it.
     origin: Literal["headless", "interactive"] = "headless"
+    # A retention class (MinimalClient.retention_classes()) for new sessions.
+    retention: str | None = None
+    # Join a run group: its name or id, "name@/project", or "new:NAME" to create one.
+    group: str | None = None
+    # Nest new sessions under this one (a launched run that is not owned).
+    launched_by: str | None = None
+    # A spending limit for each run, in USD (cost-tracker's max_usd): a turn
+    # that would pass it stops with stop_reason "guarded", stop.budget_exceeded.
+    budget_usd: float | None = None
     # Per-run options for plugins' round gates, by plugin name: a dict (sent
     # as JSON) or a JSON object as text, e.g. {"cost-tracker": {"max_usd": 5}}.
     plugin_options: dict[str, Any] = field(default_factory=dict)
@@ -540,5 +583,106 @@ __all__ = [
     "ProviderRetry",
     "SessionEndedEvent", "Message", "GrantOffer", "PermissionRequest", "PermissionAllow",
     "PermissionDeny", "PermissionResult", "ConfirmationRequest", "PluginPrompt",
-    "PromptAnswer", "PromptDismissed", "PermissionMode", "Options",
+    "PromptAnswer", "PromptDismissed", "PermissionMode", "Options", "Stop", "MemberStatus",
+    "UnitStatus", "GroupInfo", "CostTotals", "TrustStatus",
 ]
+
+
+# --- monitoring, groups, costs, trust (phase 2) ------------------------------------
+
+
+@dataclass
+class MemberStatus:
+    """One session of a watched unit or group (WatchSessions)."""
+
+    session_id: str
+    launched_by_session_id: str = ""
+    root_session_id: str = ""
+    depth: int = 0
+    group_id: str = ""
+    project_root: str = ""
+    name: str = ""
+    agent_preset: str = ""
+    agent_preset_display_name: str = ""
+    model: str = ""
+    live_state: str = "unspecified"  # not_live | idle | running | waiting | ended
+    pending_prompt_kind: str = ""     # with live_state "waiting"
+    pending_prompt_request_id: str = ""
+    paused: bool = False
+    opened_at_unix_ms: int = 0
+    ended_at_unix_ms: int = 0
+
+
+@dataclass
+class UnitStatus:
+    """The live state of every session in a unit or group, at one moment."""
+
+    members: list[MemberStatus]
+    truncated: bool = False  # the server capped the snapshot
+
+    def waiting(self) -> list[MemberStatus]:
+        """Members parked on a prompt: attach to one to have it replayed."""
+        return [m for m in self.members if m.live_state == "waiting"]
+
+    def running(self) -> list[MemberStatus]:
+        return [m for m in self.members if m.live_state == "running"]
+
+    def get(self, session_id: str) -> MemberStatus | None:
+        return next((m for m in self.members if m.session_id == session_id), None)
+
+
+@dataclass
+class GroupInfo:
+    """A run group: the sessions of one fan-out, with shared options and status."""
+
+    group_id: str
+    name: str
+    project_root: str = ""
+    tool: str = ""
+    status: str = ""  # running | ok | partial | failed | done
+    title: str = ""
+    title_source: str = ""
+    output_path: str = ""
+    retention_class: str = ""
+    launched_by_session_id: str = ""
+    member_count: int = 0
+    failed_count: int = 0
+    live_count: int = 0
+    created_at_unix_ms: int = 0
+    last_activity_unix_ms: int = 0
+    deleted_at_unix_ms: int = 0
+    plugin_options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CostTotals:
+    """cost-tracker's totals for a session (its subagents included) or a group.
+
+    cost is in `currency` (USD); cost_known is false when some turn had no
+    price (the figure is then a lower bound). in_flight: the running turn's
+    finished rounds are included. `raw` is the plugin's whole answer.
+    """
+
+    session_id: str = ""
+    group_id: str = ""
+    cost: float = 0.0
+    cost_known: bool = True
+    turns: int = 0
+    currency: str = "USD"
+    in_flight: bool = False
+    models: list[dict[str, Any]] = field(default_factory=list)
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TrustStatus:
+    """Whether a project directory's own content (AGENTS.md, .minimal/) loads.
+
+    mode: "trusted" (ask per directory), or a fixed policy; decision:
+    "trusted", "declined" or "undecided"; found: what the directory would load.
+    """
+
+    mode: str
+    root: str
+    decision: str
+    found: str = ""

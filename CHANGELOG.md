@@ -36,6 +36,28 @@ longer supported.
   different tools) now fails `connect()`/`bind()` instead of retrying forever;
   `AgentDefinition` validates `sdk-tools` permission keys as the server does.
 
+### Added (using what 1.2 offers)
+
+- **Monitoring:** `client.watch(id)` follows a live session read-only (an
+  observer: answers nothing, follows a resume; writes raise `ReadOnly`) and
+  `promote()` takes it over; `client.watch_status(root_session_id=|group=)`
+  streams a unit's or group's live member states (`UnitStatus.waiting()`,
+  `running()`).
+- **Run groups and budgets:** `client.groups.create/get/list/update/delete`,
+  `Options.group`; `Options.budget_usd` (per run) and a group's `budget_usd`
+  (cost-tracker); `ResultMessage.stop` (`Stop(plugin, code)` with
+  `budget_exceeded` / `looping`); `client.costs.totals()` / `subscribe()`.
+- **Typed results:** `query(..., output_type=T)` and `query_result()` run the
+  agent as a node with an output schema built from a dataclass or TypedDict
+  and return the result as `T` (`RunFailed` on `report_failure`);
+  `AgentDefinition(input_schema=, output_schema=)`.
+- **Session control:** `session.set_model()` / `set_agent()` (core switches,
+  awaited), `Options.retention`, `client.retention_classes()`,
+  `set_retention()`, `Options.launched_by`, and `client.trust.status()` /
+  `decide()` for project-directory trust (never decided by the SDK itself).
+- The sync facade covers all of it (`SyncClient.groups/costs/trust`,
+  `watch`, `watch_status`, `query_result_sync`).
+
 ## 0.1.0
 
 Initial release: sessions over gRPC, streaming, permission/prompt callbacks,

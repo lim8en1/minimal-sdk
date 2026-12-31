@@ -1,10 +1,21 @@
 """Python SDK for the minimal agent harness."""
 
-from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo, ServerInfo
+from .client import (
+    AgentPreset,
+    CommandInfo,
+    Costs,
+    Groups,
+    MinimalClient,
+    ModelInfo,
+    ServerInfo,
+    Trust,
+)
 from .errors import (
     AlreadyExists,
     EventsLost,
     InvalidRequest,
+    ReadOnly,
+    RunFailed,
     MinimalError,
     NotFound,
     PluginMissing,
@@ -18,9 +29,9 @@ from .errors import (
     VersionMismatch,
 )
 from .presets import AgentDefinition
-from .query import query
+from .query import build_output, output_schema_for, query, query_result
 from .session import RunOutcome, Session, SessionInfo
-from .sync import SyncClient, SyncSession, query_sync
+from .sync import SyncClient, SyncSession, query_result_sync, query_sync
 from .tools import SdkTool, ToolCall, ToolHost, ToolResult, Toolset, tool
 from .types import *  # noqa: F403
 from .types import __all__ as _types_all  # type: ignore[attr-defined]
@@ -32,7 +43,8 @@ __all__ = [
     "CommandInfo", "SyncClient", "SyncSession", "query", "query_sync", "MinimalError",
     "ServerUnavailable", "VersionMismatch", "SessionEnded", "PluginMissing", "PluginRefused",
     "NotFound", "AlreadyExists", "InvalidRequest", "Timeout", "RpcFailed", "TurnRefused",
-    "TurnWithdrawn", "EventsLost", "RunOutcome",
+    "TurnWithdrawn", "EventsLost", "RunOutcome", "ReadOnly", "RunFailed", "query_result",
+    "output_schema_for", "build_output", "Groups", "Costs", "Trust", "query_result_sync",
     "AgentDefinition", "tool", "Toolset", "ToolResult", "ToolCall", "SdkTool", "ToolHost",
     *_types_all,
 ]

@@ -42,6 +42,14 @@ class EventsLost(MinimalError):
     in the stored transcript (Session.messages())."""
 
 
+class ReadOnly(MinimalError):
+    """A write on a watched (observer) session: promote() it to drive."""
+
+
+class RunFailed(MinimalError):
+    """A node run reported failure (report_failure) instead of a result."""
+
+
 class NotFound(MinimalError):
     """The server has no such thing (a session id, typically)."""
 

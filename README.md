@@ -145,6 +145,87 @@ minimal's config dir. If you would rather use a hand-written preset, give it
 toolsets=[orders])`. TUI sessions can use those tools too, while a program is
 serving them.
 
+## Monitoring
+
+```python
+async with MinimalClient() as client:
+    # Follow a running session read-only (like `minimal watch ID`): it sees
+    # everything, answers nothing, and follows the session across a resume.
+    watched = await client.watch(session_id)
+    async for message in watched.receive_messages():
+        print(message)
+    await watched.promote()        # take it over: now it can query()
+
+    # Live status of a whole unit (a session and everything it launched) or
+    # a run group, without transcripts.
+    async for status in client.watch_status(root_session_id=session_id):
+        for member in status.waiting():  # parked on a prompt
+            print(member.session_id, member.pending_prompt_kind)
+```
+
+To answer a waiting member, `client.attach(member.session_id)`: the server
+replays its prompt to your callbacks. `list_sessions()` filters by
+`live_states=["waiting"]`, `outcomes=["failed"]`, a unit or a parent, and
+`get_session()` carries the last turn's `outcome` (stop reason, failure,
+result).
+
+## Runs, groups and budgets
+
+```python
+group, _ = await client.groups.create("nightly", budget_usd=20)  # one budget for all
+options = Options(group=group.group_id, budget_usd=2)              # and one per run
+async for message in query("audit the repo", options):
+    if isinstance(message, ResultMessage) and message.stop:
+        print("stopped:", message.stop)    # e.g. cost-tracker.run_budget
+        print(message.stop.budget_exceeded, message.stop.looping)
+print(await client.costs.totals(group=group.group_id))
+```
+
+- **Run groups** collect the sessions of one fan-out: one status
+  (`running|ok|partial|failed`), a title, and plugin options every member
+  inherits. `groups.create/get/list/update/delete`; join with
+  `Options.group` (a name, an id, or `"new:NAME"`).
+- **Budgets** are cost-tracker's: `Options.budget_usd` per run, a group's
+  `budget_usd` across its members. A turn that would pass one ends with
+  `stop_reason == "guarded"` and a stable `stop` code. An unpriced model can't
+  be checked and fails closed (`run_budget_unchecked`).
+- **Costs:** `client.costs.totals(session_id)` (with its subagents) or
+  `totals(group=...)`, and `costs.subscribe()` for live totals.
+
+## Typed results
+
+```python
+@dataclass
+class Verdict:
+    ok: bool
+    reason: str
+
+verdict = await query_result("Does this diff look safe?", Verdict)
+```
+
+`output_type` turns the agent into a node (minimal's `node` plugin): its
+`output_schema` is built from the type (dataclasses and TypedDicts, nested),
+the model must finish with `submit_result`, and you get the result as that
+type. A run that calls `report_failure` raises `RunFailed`. With
+`AgentDefinition(input_schema=..., output_schema=...)` you can write node
+presets yourself.
+
+## Session control
+
+- `session.set_model("provider/model")` and `session.set_agent(...)` (a name
+  or an `AgentDefinition`) switch the session at the next turn boundary; a
+  refusal raises.
+- `Options.retention` picks a retention class for new sessions
+  (`client.retention_classes()` lists them); `session.set_retention(...)`
+  changes one. `Options.origin` is `"headless"` by default.
+- `Options.launched_by=parent_id` nests new sessions under another one;
+  `delete_session()` deletes a session's launched runs too unless
+  `keep_launched=True`.
+- **Project trust:** an untrusted directory's sessions run without its
+  `AGENTS.md` and `.minimal/` content. `client.trust.status(cwd)` says where a
+  directory stands; `client.trust.decide(cwd, trust=True)` records an answer.
+  The SDK never decides on its own: it's the user's call.
+
 ## Development
 
 ```sh

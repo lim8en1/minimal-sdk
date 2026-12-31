@@ -98,8 +98,8 @@ async def test_4_every_grpc_status_is_a_minimal_error(fake, options):
             await client.plugin_call("x", "y")
         assert raised.value.code == grpc.StatusCode.INTERNAL
         fake.service.plugin_status = None
-        with pytest.raises(MinimalError):  # the fake has no GetSession: UNIMPLEMENTED
-            await client.get_session("s1")
+        with pytest.raises(MinimalError):  # the fake has no ListModels: UNIMPLEMENTED
+            await client.list_models()
 
 
 async def test_7_failed_tool_binding_closes_the_new_session(fake, options):

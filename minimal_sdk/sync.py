@@ -16,6 +16,7 @@ wrappers submit to it and wait. Callbacks in Options may be plain functions
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 import threading
@@ -24,7 +25,7 @@ from typing import Any, AsyncIterator, Awaitable, Iterator, Literal, TypeVar
 
 from . import types as t
 from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo
-from .query import query
+from .query import query, query_result
 from .session import Session, SessionInfo
 
 T = TypeVar("T")
@@ -93,6 +94,24 @@ def _run(coro: Awaitable[T]) -> T:
     return _Loop.get().run(coro)
 
 
+class _SyncProxy:
+    """Any async API object, blocking: coroutine methods run on the private
+    loop; async iterators become plain iterators."""
+
+    def __init__(self, target: Any) -> None:
+        self._target = target
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+        if inspect.isasyncgenfunction(attr):
+            return lambda *a, **kw: _Loop.get().iterate(attr(*a, **kw))
+        if inspect.iscoroutinefunction(attr):
+            return lambda *a, **kw: _run(attr(*a, **kw))
+        return attr
+
+
 class SyncSession:
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -140,6 +159,23 @@ class SyncSession:
 
     def close(self, mode: Literal["terminate", "detach"] = "terminate") -> None:
         _run(self._session.close(mode))
+
+    @property
+    def observing(self) -> bool:
+        return self._session.observing
+
+    def promote(self) -> SyncSession:
+        _run(self._session.promote())
+        return self
+
+    def set_model(self, model: str) -> t.CommandResult:
+        return _run(self._session.set_model(model))
+
+    def set_agent(self, agent: Any) -> t.CommandResult:
+        return _run(self._session.set_agent(agent))
+
+    def set_retention(self, retention_class: str) -> SessionInfo:
+        return _run(self._session.set_retention(retention_class))
 
     def __enter__(self) -> SyncSession:
         return self
@@ -199,7 +235,37 @@ class SyncClient:
     def plugin_call(self, plugin: str, method: str, payload: Any = None, **kwargs: Any) -> Any:
         return _run(self._client.plugin_call(plugin, method, payload, **kwargs))
 
+    def watch(self, session_id: str, options: t.Options | None = None) -> SyncSession:
+        return SyncSession(_run(self._client.watch(session_id, options)))
 
-def query_sync(prompt: str, options: t.Options | None = None) -> Iterator[t.Message]:
+    def watch_status(self, **kwargs: Any) -> Iterator[t.UnitStatus]:
+        return _Loop.get().iterate(self._client.watch_status(**kwargs))
+
+    def retention_classes(self) -> dict[str, int]:
+        return _run(self._client.retention_classes())
+
+    def set_retention(self, session_id: str, retention_class: str) -> SessionInfo:
+        return _run(self._client.set_retention(session_id, retention_class))
+
+    @property
+    def groups(self) -> Any:
+        return _SyncProxy(self._client.groups)
+
+    @property
+    def costs(self) -> Any:
+        return _SyncProxy(self._client.costs)
+
+    @property
+    def trust(self) -> Any:
+        return _SyncProxy(self._client.trust)
+
+
+def query_sync(prompt: str, options: t.Options | None = None, *,
+               output_type: Any = None) -> Iterator[t.Message]:
     """Blocking query(): yields the same messages."""
-    return _Loop.get().iterate(query(prompt, options))
+    return _Loop.get().iterate(query(prompt, options, output_type=output_type))
+
+
+def query_result_sync(prompt: str, output_type: Any, options: t.Options | None = None) -> Any:
+    """Blocking query_result(): the run's result as `output_type`."""
+    return _run(query_result(prompt, output_type, options))
