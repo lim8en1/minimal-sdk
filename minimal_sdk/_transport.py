@@ -13,6 +13,7 @@ import asyncio
 import os
 import select
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -25,7 +26,7 @@ import grpc
 from . import _paths
 from ._proto.minimal.v1 import session_service_pb2 as pb
 from ._proto.minimal.v1 import session_service_pb2_grpc as pb_grpc
-from .errors import ServerUnavailable, VersionMismatch
+from .errors import ServerUnavailable, VersionMismatch, from_rpc
 
 MAX_MESSAGE_BYTES = 64 << 20  # kMaxWireMessageBytes
 PROBE_TIMEOUT = 2.0  # kServerProbeTimeout
@@ -65,17 +66,19 @@ def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
     """server_bin=, else $MINIMAL_SERVER_BIN, else minimal-server on PATH.
 
     A binary named explicitly (argument or env) that is not an executable
-    file is an error, never silently replaced by another candidate.
+    file is an error, never silently replaced by another candidate. The path
+    returned is absolute: it is checked here, in this process's directory,
+    and run from "/".
     """
     for source, candidate in (("server_bin", explicit),
                               ("$MINIMAL_SERVER_BIN", os.environ.get("MINIMAL_SERVER_BIN"))):
         if candidate:
             if not _executable_file(str(candidate)):
                 raise ServerUnavailable(f"{source} {str(candidate)!r} is not an executable file")
-            return Path(candidate)
+            return Path(os.path.abspath(candidate))
     on_path = shutil.which("minimal-server")
     if on_path:
-        return Path(on_path)
+        return Path(os.path.abspath(on_path))
     raise ServerUnavailable(
         "cannot find minimal-server: pass server_bin=, set $MINIMAL_SERVER_BIN, "
         "or put it on PATH"
@@ -113,6 +116,9 @@ class _SpawnLock:
         except BlockingIOError:
             os.close(fd)
             return False
+        except BaseException:
+            os.close(fd)
+            raise
         self.fd = fd
         return True
 
@@ -195,7 +201,10 @@ async def ensure_server(
             return False
         log = data / "server-spawn.log"
         log_start = log.stat().st_size if log.exists() else 0
-        process, read_end = _spawn(binary, socket, log)
+        try:
+            process, read_end = _spawn(binary, socket, log)
+        except OSError as error:  # an unwritable log, a binary that will not exec, ...
+            raise ServerUnavailable(f"could not start {binary}: {error}") from error
         try:
             deadline = time.monotonic() + STARTUP_TIMEOUT
             while time.monotonic() < deadline:
@@ -239,20 +248,40 @@ async def hold_presence(stub: pb_grpc.SessionServiceStub) -> Any:
                                   "this SDK needs minimal 1.2 or later") from error
         if error.code() == grpc.StatusCode.UNAVAILABLE:
             raise ServerDraining(error.details() or "") from error
-        raise
+        raise from_rpc(error) from error
     if first is grpc.aio.EOF:
         raise ServerDraining("the presence stream closed at once")
     return call
 
 
-async def wait_for_next_server(target: str, budget_end: float) -> None:
+def socket_file_id(socket: Path | None) -> tuple[int, int, int] | None:
+    """Which socket file is at `socket` (device, inode, change time), or None.
+
+    The change time tells a new socket apart from an old one that got the
+    freed inode back; a server never touches its socket file once it is up.
+    """
+    if socket is None:
+        return None
+    try:
+        st = os.lstat(socket)
+    except OSError:
+        return None
+    if not stat.S_ISSOCK(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino, st.st_ctime_ns)
+
+
+async def wait_for_next_server(target: str, budget_end: float,
+                               reached: tuple[int, int, int] | None) -> None:
     """After a hold was turned away: wait until the exiting server is gone.
 
     An exiting server holds the spawn lock until it is gone, so once the lock
     is free the socket names nothing or the next server; ensure_server then
     reaches or starts it. If the lock frees while the old listener still
-    accepts (a shutdown that gave up waiting for it), wait for the socket to
-    stop accepting too.
+    accepts (a shutdown that gave up waiting for it), wait for that socket to
+    stop accepting too -- that one only: `reached` is the socket file the
+    turned-away client connected through (socket_file_id, taken before the
+    channel existed), so a successor bound meanwhile is not waited on.
     """
     socket = _paths.socket_path_of(target)
     if socket is None:
@@ -263,7 +292,8 @@ async def wait_for_next_server(target: str, budget_end: float) -> None:
             raise ServerUnavailable(f"the server at {target} did not finish shutting down")
         await asyncio.sleep(POLL_INTERVAL)
     lock.release()
-    while socket.exists() and await _probe(target, POLL_INTERVAL):
+    while (reached is not None and socket_file_id(socket) == reached
+           and await _probe(target, POLL_INTERVAL)):
         if time.monotonic() >= budget_end:
             raise ServerUnavailable(f"the server at {target} did not finish shutting down")
         await asyncio.sleep(POLL_INTERVAL)

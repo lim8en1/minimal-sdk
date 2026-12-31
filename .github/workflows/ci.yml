@@ -80,7 +80,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: The pinned minimal revision
         id: pin
-        run: echo "rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)" >> "$GITHUB_OUTPUT"
+        # An empty ref would check out the default branch, not the pin.
+        run: |
+          rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)
+          test -n "$rev" || { echo "minimal_sdk/_proto/SOURCE names no revision"; exit 1; }
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: lim8en1/minimal
@@ -97,6 +101,9 @@ jobs:
         run: |
           scripts/gen_proto.sh
           git diff --exit-code -- minimal_sdk/_proto
+          # A module protoc newly emits is untracked, which git diff ignores.
+          untracked=$(git status --porcelain --untracked-files=all -- minimal_sdk/_proto)
+          test -z "$untracked" || { echo "$untracked"; exit 1; }
 
   integration:
     if: github.event_name != 'pull_request'
@@ -113,7 +120,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: The pinned minimal revision
         id: pin
-        run: echo "rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)" >> "$GITHUB_OUTPUT"
+        # An empty ref would check out the default branch, not the pin.
+        run: |
+          rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)
+          test -n "$rev" || { echo "minimal_sdk/_proto/SOURCE names no revision"; exit 1; }
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: lim8en1/minimal

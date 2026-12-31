@@ -98,6 +98,21 @@ def _encode_options(options: dict[str, Any] | None) -> dict[str, str]:
     return out
 
 
+def _plugin_option(options: dict[str, Any], plugin: str) -> dict[str, Any]:
+    """One plugin's options as a dict to extend (they may be given as JSON text)."""
+    value = options.get(plugin)
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        if not isinstance(parsed, dict):
+            raise TypeError(f"plugin_options[{plugin!r}] must be a JSON object")
+        return parsed
+    if isinstance(value, dict):
+        return dict(value)
+    raise TypeError(f"plugin_options[{plugin!r}] must be a dict or JSON text")
+
+
 _List = list  # Groups.list shadows the builtin inside the class
 
 
@@ -119,7 +134,7 @@ class Groups:
         (cost-tracker's group_max_usd)."""
         options = dict(plugin_options or {})
         if budget_usd is not None:
-            cost = dict(options.get("cost-tracker") or {})
+            cost = _plugin_option(options, "cost-tracker")
             cost["group_max_usd"] = budget_usd
             options["cost-tracker"] = cost
         request = pb.CreateGroupRequest(
@@ -160,7 +175,7 @@ class Groups:
         """Change what is given; plugin_options merge per plugin (None deletes one)."""
         options = dict(plugin_options or {})
         if budget_usd is not None:
-            cost = dict(options.get("cost-tracker") or {})
+            cost = _plugin_option(options, "cost-tracker")
             cost["group_max_usd"] = budget_usd
             options["cost-tracker"] = cost
         request = pb.UpdateGroupRequest(
@@ -200,7 +215,7 @@ class Costs:
                      group: str | None = None) -> t.CostTotals:
         if (session_id is None) == (group is None):
             raise ValueError("totals takes a session_id or a group, not both")
-        payload = {"session_id": session_id} if session_id else {"group": group}
+        payload = {"session_id": session_id} if session_id is not None else {"group": group}
         return _totals(await self._client.plugin_call("cost-tracker", "totals", payload))
 
     async def subscribe(self, session_id: str | None = None) -> AsyncIterator[t.CostTotals]:
@@ -260,8 +275,7 @@ def _run_limits(options: t.Options) -> dict[str, Any]:
     if options.budget_usd is not None:
         if options.budget_usd < 0:
             raise ValueError("budget_usd must be >= 0 (0 = no budget for this run)")
-        cost = plugin_options.get("cost-tracker", {})
-        cost = json.loads(cost) if isinstance(cost, str) else dict(cost)
+        cost = _plugin_option(plugin_options, "cost-tracker")
         cost["max_usd"] = options.budget_usd
         plugin_options["cost-tracker"] = cost
     if options.max_steps is not None:
@@ -330,6 +344,9 @@ class MinimalClient:
                 spawned = await _transport.ensure_server(
                     self.target, autospawn=self.options.autospawn,
                     server_bin=self.options.server_bin)
+                # Which server a refusal below can come from: this socket file
+                # or a later one -- never a successor bound after the hold.
+                reached = _transport.socket_file_id(_paths.socket_path_of(self.target))
                 self._channel = _transport.make_channel(self.target)
                 self._stub = pb_grpc.SessionServiceStub(self._channel)
                 try:
@@ -343,7 +360,7 @@ class MinimalClient:
                             f"({draining or 'shutting down'})") from None
                     await _transport.wait_for_next_server(
                         self.target, time.monotonic()
-                        + max(0.0, budget_end - asyncio.get_running_loop().time()))
+                        + max(0.0, budget_end - asyncio.get_running_loop().time()), reached)
                 except BaseException:
                     await self._drop_channel()
                     raise
@@ -356,7 +373,8 @@ class MinimalClient:
                     self.tool_host = ToolHost(self, toolsets)
                     await self.tool_host.start()
             except BaseException:
-                self.tool_host = None
+                # close() closes the tool host too: a start() that was
+                # cancelled mid-way leaves its subscription task running.
                 await self.close()
                 raise
         return self
@@ -425,13 +443,18 @@ class MinimalClient:
         return agent.install()
 
     async def close(self) -> None:
-        """Close every session this client opened (terminating them), then the channel.
+        """Close every session this client has open, then the channel.
 
+        Sessions this client created or resumed are terminated. Sessions it
+        joined -- attach(), a resume() of a live session, a watched session
+        (promoted or not) -- are detached: another client may be driving them.
         Every step runs even if an earlier one fails; the first failure is
         raised at the end.
         """
-        results = await asyncio.gather(*(s.close("terminate") for s in list(self._sessions)),
-                                       return_exceptions=True)
+        results = await asyncio.gather(
+            *(s.close("detach" if s.role is Role.GUEST else "terminate")
+              for s in list(self._sessions)),
+            return_exceptions=True)
         self._sessions.clear()
         try:
             if self.tool_host is not None:
@@ -473,7 +496,13 @@ class MinimalClient:
         """A session's own copy of its options: changing session.options never
         changes the client's defaults or another session's."""
         base = options or self.options
-        return dataclasses.replace(base, **{k: v for k, v in overrides.items() if v is not None})
+        merged = dataclasses.replace(
+            base, **{k: v for k, v in overrides.items() if v is not None})
+        # The mutable fields too: replace() alone would share them.
+        merged.plugin_options = dict(merged.plugin_options)
+        merged.signals = list(merged.signals)
+        merged.toolsets = list(merged.toolsets)
+        return merged
 
     async def _unary(self, rpc: str, request: Any, timeout: float = UNARY_TIMEOUT, *,
                      plugin: str | None = None, method: str | None = None) -> Any:
@@ -496,7 +525,12 @@ class MinimalClient:
         fails, the stream is closed -- terminating the session when this call
         `created` it, detaching otherwise -- before the error propagates."""
         session = Session(self, SessionInfo.from_proto(summary), options, role)
-        await session._start()
+        try:
+            await session._start()
+        except BaseException:
+            if created:
+                await self._discard(summary.session_id)
+            raise
         self._sessions.append(session)
         try:
             await self._session_attached(session.session_id)
@@ -507,6 +541,15 @@ class MinimalClient:
                 pass
             raise
         return session
+
+    async def _discard(self, session_id: str) -> None:
+        """Best effort: remove a session this client just created and cannot
+        use, so a failure after its creation leaves nothing behind."""
+        try:
+            await self._unary("DeleteSession", pb.DeleteSessionRequest(session_id=session_id))
+        except Exception as error:  # noqa: BLE001 -- the original failure is what matters
+            log.warning("minimal_sdk: could not remove session %s after a failed open: %s",
+                        session_id, error)
 
     async def create_session(self, options: t.Options | None = None, *,
                              agent: str | AgentDefinition | None = None, model: str | None = None,
@@ -588,8 +631,12 @@ class MinimalClient:
         if opts.retention is not None:
             # ForkSessionRequest carries no retention class (a fork defaults to
             # its own); apply the requested one before anything runs in it.
-            summary = await self._unary("UpdateSession", pb.UpdateSessionRequest(
-                session_id=summary.session_id, retention_class=opts.retention))
+            try:
+                summary = await self._unary("UpdateSession", pb.UpdateSessionRequest(
+                    session_id=summary.session_id, retention_class=opts.retention))
+            except BaseException:
+                await self._discard(response.session.session_id)
+                raise
         return await self._open(summary, opts, created=True)
 
     async def get_session(self, session_id: str) -> SessionInfo:

@@ -143,6 +143,8 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.group_requests: list[Any] = []
         self.update_requests: list[pb.UpdateSessionRequest] = []
         self.delete_requests: list[pb.DeleteSessionRequest] = []
+        self.update_status: grpc.StatusCode | None = None  # fail UpdateSession
+        self.deleted: list[str] = []  # DeleteSession ids
         self.server_info_status: grpc.StatusCode | None = None
         self.presence_status: grpc.StatusCode | None = None
         self.presence_details = ""
@@ -228,12 +230,15 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     async def DeleteSession(self, request: pb.DeleteSessionRequest, context: Any) -> Any:
         self.delete_requests.append(request)
+        self.deleted.append(request.session_id)
         deleted = [request.session_id] + ([] if request.keep_launched
                                           else [f"{request.session_id}-child"])
         return pb.DeleteSessionResponse(deleted_session_ids=deleted)
 
     async def UpdateSession(self, request: pb.UpdateSessionRequest, context: Any) -> Any:
         self.update_requests.append(request)
+        if self.update_status is not None:
+            await context.abort(self.update_status, "scripted failure")
         return pb.SessionSummary(session_id=request.session_id,
                                  retention_class=request.retention_class)
 

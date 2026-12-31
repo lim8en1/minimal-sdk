@@ -12,6 +12,7 @@ import warnings
 from pathlib import Path
 
 UNIX_SCHEME = "unix://"
+UNIX_PREFIX = "unix:"
 # sockaddr_un.sun_path is 104 bytes on macOS (108 on Linux), NUL included.
 # gRPC rejects longer paths as an invalid target, which surfaces only as a
 # timeout, so refuse them up front with a message that says why.
@@ -72,9 +73,11 @@ def _unix(path: Path) -> str:
 def resolve_target(server: str | os.PathLike[str] | None) -> str:
     """Turn a user-supplied server into a gRPC target.
 
-    None -> the default unix socket. A string containing "://" or shaped
-    host:port is used as-is. A path (absolute, ./, ../, or *.sock, or any
-    PathLike) becomes unix://<absolute path>.
+    None -> the default unix socket. A unix socket URI ("unix://path" or
+    gRPC's "unix:path") and a path (absolute, ./, ../, or *.sock, or any
+    PathLike) become unix://<absolute path>: a spawned server runs in "/", so
+    a relative path would name a different socket there. Any other string
+    containing "://", or shaped host:port, is used as-is.
     """
     if server is None:
         return _unix(default_socket_path())
@@ -82,7 +85,9 @@ def resolve_target(server: str | os.PathLike[str] | None) -> str:
         return _unix(Path(server).resolve())
     text = str(server)
     if text.startswith(UNIX_SCHEME):
-        return _unix(Path(text[len(UNIX_SCHEME):]))  # the length limit applies here too
+        return _unix(Path(os.path.abspath(text[len(UNIX_SCHEME):])))
+    if text.startswith(UNIX_PREFIX):  # gRPC's "unix:path" form
+        return _unix(Path(os.path.abspath(text[len(UNIX_PREFIX):])))
     if "://" in text:
         return text
     looks_like_path = (
