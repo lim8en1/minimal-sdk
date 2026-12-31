@@ -230,6 +230,7 @@ presets yourself.
 
 ```sh
 uv sync
+uv run ruff check . && uv run mypy                   # lint and types
 uv run pytest                                        # unit tests (fake server)
 MINIMAL_BUILD=<minimal>/build uv run pytest          # + integration, real server
 scripts/sync_proto.sh <minimal>                          # re-vendor the protos
@@ -237,6 +238,14 @@ scripts/sync_proto.sh <minimal>                          # re-vendor the protos
 
 `<minimal>` is a checkout of minimal (built, for the integration tests).
 
+- **CI** (`.github/workflows/ci.yml`): lint, the unit suite on Python
+  3.10–3.13, a package build, a check that the vendored protos and generated
+  code match the pinned minimal revision, and -- on main and on demand -- an
+  integration job that builds minimal at that revision and runs the live
+  suite.
+- **Examples:** `examples/` -- a Python tool (`calculator.py`), a typed
+  result (`typed_result.py`), a budgeted fan-out (`fan_out_with_budget.py`),
+  and unit monitoring (`monitor_unit.py`).
 - **Protos.** The protos in `proto/` are copied from minimal. The revision they
   came from is in `minimal_sdk/_proto/SOURCE`.
 - **Version checks.** The C++ client checks the server's `abi_tag`. A Python

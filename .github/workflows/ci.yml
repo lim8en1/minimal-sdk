@@ -1,0 +1,186 @@
+# minimal-sdk CI.
+#
+# - lint: ruff and mypy.
+# - unit: the fake-server suite on every supported Python (Linux; one macOS
+#   job on main and on demand -- macOS minutes bill at 10x on a private repo).
+# - package: build the sdist and wheel, install the wheel into a clean venv.
+# - protocol: the vendored protos match the minimal revision named in
+#   minimal_sdk/_proto/SOURCE, and the generated code matches them.
+# - integration: builds minimal at that revision (vcpkg and ccache cached, as
+#   minimal's own CI does) and runs the live suite against it. Heavy -- a cold
+#   dependency build takes hours -- so it runs on main and on demand only.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run mypy
+
+  unit:
+    name: unit (${{ matrix.os }}, py${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+        # One macOS job, not on pull requests (10x minutes on a private repo).
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{"os":"macos-15","python":"3.12"}]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --python ${{ matrix.python }}
+      # Integration tests skip themselves without MINIMAL_BUILD.
+      - run: uv run pytest -q
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - name: Install the wheel into a clean venv
+        run: |
+          uv venv /tmp/wheel-check
+          uv pip install -p /tmp/wheel-check/bin/python dist/*.whl
+          cd /tmp && /tmp/wheel-check/bin/python -c \
+            "import minimal_sdk; from minimal_sdk import query, tool, MinimalClient; print(minimal_sdk.__version__)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  protocol:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The pinned minimal revision
+        id: pin
+        run: echo "rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: lim8en1/minimal
+          ref: ${{ steps.pin.outputs.rev }}
+          path: minimal
+          sparse-checkout: proto
+      - name: Vendored protos match the pinned revision
+        run: diff -r minimal/proto/minimal/v1 proto/minimal/v1
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Generated code matches the protos
+        run: |
+          scripts/gen_proto.sh
+          git diff --exit-code -- minimal_sdk/_proto
+
+  integration:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VCPKG_ROOT: ""
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/minimal/.vcpkg-cache
+      VCPKG_DISABLE_METRICS: "1"
+      CCACHE_DIR: ${{ github.workspace }}/minimal/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}/minimal
+      CCACHE_MAXSIZE: 1500M
+    steps:
+      - uses: actions/checkout@v4
+      - name: The pinned minimal revision
+        id: pin
+        run: echo "rev=$(cut -d- -f1 minimal_sdk/_proto/SOURCE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: lim8en1/minimal
+          ref: ${{ steps.pin.outputs.rev }}
+          path: minimal
+
+      # As minimal's CI: a cold vcpkg build needs the disk the image's unused
+      # toolchains take.
+      - name: Free disk space
+        run: |
+          nohup sudo sh -c 'rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift;
+            docker image prune --all --force' > /tmp/free-disk.log 2>&1 &
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config zip unzip tar curl ccache
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: minimal/.vcpkg-cache
+          key: vcpkg-${{ hashFiles('minimal/vcpkg.json', 'minimal/cmake/ports/**', 'minimal/cmake/triplets/**') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ hashFiles('minimal/vcpkg.json', 'minimal/cmake/ports/**', 'minimal/cmake/triplets/**') }}-
+            vcpkg-
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: minimal/.ccache
+          key: ccache-${{ steps.pin.outputs.rev }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ steps.pin.outputs.rev }}-
+            ccache-
+
+      - name: Configure minimal
+        working-directory: minimal
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          ./configure
+          cmake -B build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG"
+      # Banked even when the build fails or times out: vcpkg stores each
+      # package as it finishes, so the next run resumes a cold build.
+      - name: Save vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: minimal/.vcpkg-cache
+          key: vcpkg-${{ hashFiles('minimal/vcpkg.json', 'minimal/cmake/ports/**', 'minimal/cmake/triplets/**') }}-${{ github.run_id }}
+
+      - name: Build minimal (server, plugins, client; no tests)
+        working-directory: minimal
+        run: cmake --build --preset default --target all
+      - name: Save ccache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: minimal/.ccache
+          key: ccache-${{ steps.pin.outputs.rev }}-${{ github.run_id }}
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Integration tests against the built server
+        env:
+          MINIMAL_BUILD: ${{ github.workspace }}/minimal/build
+        run: uv run pytest -q -m integration

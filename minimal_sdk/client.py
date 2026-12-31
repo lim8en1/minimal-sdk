@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import logging
-import time
 import json
+import logging
 import os
 import shlex
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 import grpc
 
@@ -18,9 +19,9 @@ from . import _convert, _paths, _transport
 from . import types as t
 from ._proto.minimal.v1 import session_service_pb2 as pb
 from ._proto.minimal.v1 import session_service_pb2_grpc as pb_grpc
+from ._scope import Role
 from .errors import AlreadyExists, MinimalError, ServerUnavailable, from_rpc
 from .presets import AgentDefinition
-from ._scope import Role
 from .session import RUN_MODES, Session, SessionInfo, run_mode_for
 from .tools import ToolHost, Toolset
 
@@ -97,6 +98,9 @@ def _encode_options(options: dict[str, Any] | None) -> dict[str, str]:
     return out
 
 
+_List = list  # Groups.list shadows the builtin inside the class
+
+
 class Groups:
     """Run groups: the sessions of one fan-out, with one status, title and
     shared plugin options (e.g. a group budget) that every member inherits."""
@@ -151,7 +155,7 @@ class Groups:
                      status: str | None = None, retention: str | None = None,
                      budget_usd: float | None = None,
                      plugin_options: dict[str, Any] | None = None,
-                     add_session_ids: list[str] | None = None,
+                     add_session_ids: _List[str] | None = None,
                      cwd: str | os.PathLike[str] | None = None) -> t.GroupInfo:
         """Change what is given; plugin_options merge per plugin (None deletes one)."""
         options = dict(plugin_options or {})
@@ -169,7 +173,7 @@ class Groups:
                 setattr(request, field_name, value)
         return _group(await self._client._unary("UpdateGroup", request))
 
-    async def delete(self, ref: str, *, cwd: str | os.PathLike[str] | None = None) -> list[str]:
+    async def delete(self, ref: str, *, cwd: str | os.PathLike[str] | None = None) -> _List[str]:
         """Delete a group and its sessions (refused while any is live); the ids deleted."""
         response = await self._client._unary("DeleteGroup", pb.GroupRef(
             ref=ref, project_root=_project_root(cwd)))
@@ -179,7 +183,8 @@ class Groups:
 def _totals(body: dict[str, Any]) -> t.CostTotals:
     return t.CostTotals(
         session_id=body.get("session_id", ""), group_id=body.get("group_id", ""),
-        cost=float(body.get("total_cost", 0.0)), cost_known=bool(body.get("total_cost_known", True)),
+        cost=float(body.get("total_cost", 0.0)),
+        cost_known=bool(body.get("total_cost_known", True)),
         turns=int(body.get("turns", 0)), currency=body.get("currency", "USD"),
         in_flight=bool(body.get("in_flight", False)), models=list(body.get("models", [])),
         raw=body)
@@ -236,14 +241,14 @@ class Trust:
         return a.get("decision", "")
 
 
-def _enum_value(enum: Any, prefix: str, name: str) -> int:
+def _enum_value(enum: Any, prefix: str, name: str) -> Any:
     try:
         return enum.Value(prefix + name.upper())
     except ValueError:
         raise ValueError(f"unknown value {name!r}") from None
 
 
-def _origin(options: t.Options) -> int:
+def _origin(options: t.Options) -> Any:
     return {"headless": pb.SESSION_ORIGIN_HEADLESS,
             "interactive": pb.SESSION_ORIGIN_INTERACTIVE}[options.origin]
 
@@ -298,7 +303,7 @@ class MinimalClient:
         self.target = _paths.resolve_target(self.options.server)
         self.server_info: ServerInfo | None = None
         self._channel: grpc.aio.Channel | None = None
-        self._stub: pb_grpc.SessionServiceStub = None  # type: ignore[assignment]
+        self._stub: Any = None  # a SessionServiceStub once connected
         self._presence: Any = None  # the held Presence call
         self._presence_task: asyncio.Task[None] | None = None
         self._sessions: list[Session] = []
@@ -378,7 +383,7 @@ class MinimalClient:
             self._presence = None
         if self._channel is not None:
             channel, self._channel = self._channel, None
-            self._stub = None  # type: ignore[assignment]
+            self._stub = None
             await channel.close()
 
     @staticmethod
@@ -521,7 +526,8 @@ class MinimalClient:
         return await self._open(response.session, opts, created=True)
 
     async def resume(self, session_id: str, options: t.Options | None = None, *,
-                     agent: str | AgentDefinition | None = None, model: str | None = None) -> Session:
+                     agent: str | AgentDefinition | None = None,
+                     model: str | None = None) -> Session:
         """Reopen a stored session, or attach to a live one.
 
         A stored session's name and project root govern; agent/model, when
@@ -558,7 +564,8 @@ class MinimalClient:
 
     async def fork(self, source_session_id: str, options: t.Options | None = None, *,
                    name: str | None = None, model: str | None = None,
-                   agent: str | AgentDefinition | None = None, instruction: str | None = None) -> Session:
+                   agent: str | AgentDefinition | None = None,
+                   instruction: str | None = None) -> Session:
         """A new session seeded with the source's transcript (the source is untouched).
 
         name/model/agent come from the arguments, else from `options` when

@@ -27,8 +27,9 @@ import inspect
 import json
 import logging
 import shlex
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import grpc
 
@@ -54,7 +55,7 @@ RUN_MODES = {
 }
 
 
-def run_mode_for(options: t.Options) -> int:
+def run_mode_for(options: t.Options) -> Any:
     mode = options.permission_mode
     if mode is None:
         mode = t.PermissionMode.NORMAL if options.can_use_tool else t.PermissionMode.ALLOW_ONLY
@@ -160,7 +161,7 @@ class _Stream:
         self.writer: asyncio.Task[None] | None = None
         self.reader: asyncio.Task[None] | None = None
 
-    async def open(self, mode: int = pb.Attach.DRIVER) -> None:
+    async def open(self, mode: Any = pb.Attach.DRIVER) -> None:
         self._call = self.session._client._stub.OpenSession()
         self.writer = asyncio.create_task(self._write_loop(),
                                           name=f"minimal-write-{self.session_id}")
@@ -214,7 +215,7 @@ class _Stream:
             except asyncio.TimeoutError:
                 self.writer.cancel()
 
-    async def close(self, mode: int | None) -> None:
+    async def close(self, mode: Any) -> None:
         """Optionally send EndSession, half-close, then drain the read side to EOF."""
         if self._call is None:
             return
@@ -423,7 +424,8 @@ class Session:
 
     def _prune_submissions(self) -> None:
         settled = [rid for rid, sub in self._subs.items() if sub.done]
-        for rid in settled[:-MAX_SETTLED_SUBMISSIONS] if len(settled) > MAX_SETTLED_SUBMISSIONS else []:
+        excess = len(settled) - MAX_SETTLED_SUBMISSIONS
+        for rid in settled[:max(excess, 0)]:
             del self._subs[rid]
 
     async def interrupt(self, *, include_queued: bool = False) -> None:

@@ -4,7 +4,7 @@ import asyncio
 import enum
 import json
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Optional, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 import pytest
 
@@ -20,7 +20,7 @@ from minimal_sdk import (
 )
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
-from .fake_server import FakeStream, turn_completed, launched
+from .fake_server import FakeStream, launched, turn_completed
 
 
 def on_fake(fake, coro):
@@ -51,7 +51,7 @@ def test_schema_from_signature():
     @tool
     def draw(shape: Literal["circle", "square"], at: Point, color: Color, box: Box,
              tags: list[str], scale: Annotated[float, "zoom factor"] = 1.0,
-             note: Optional[str] = None, extra: dict | None = None) -> str:
+             note: str | None = None, extra: dict | None = None) -> str:
         """Draw a shape.
 
         More detail here.

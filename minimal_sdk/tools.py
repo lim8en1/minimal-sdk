@@ -25,8 +25,9 @@ import logging
 import re
 import types as pytypes
 import typing
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
 from .errors import MinimalError, PluginRefused
 
@@ -151,8 +152,20 @@ class Toolset:
 # --- JSON schema from type hints -------------------------------------------------------
 
 
-_TYPEDDICT_MARKERS = tuple(m for m in (getattr(typing, "Required", None),
-                                        getattr(typing, "NotRequired", None)) if m is not None)
+def _markers(name: str) -> tuple[Any, ...]:
+    """typing's Required/NotRequired (3.11+) and typing_extensions' (what 3.10 code uses)."""
+    found = [getattr(typing, name, None)]
+    try:
+        import typing_extensions
+        found.append(getattr(typing_extensions, name, None))
+    except ImportError:
+        pass
+    return tuple(m for m in found if m is not None)
+
+
+_REQUIRED = _markers("Required")
+_NOT_REQUIRED = _markers("NotRequired")
+_TYPEDDICT_MARKERS = _REQUIRED + _NOT_REQUIRED
 
 
 def _type_schema(hint: Any) -> dict[str, Any]:
@@ -161,11 +174,11 @@ def _type_schema(hint: Any) -> dict[str, Any]:
         return _type_schema(get_args(hint)[0])
     if origin is typing.Annotated:
         base, *meta = get_args(hint)
-        schema = _type_schema(base)
+        described = _type_schema(base)
         text = next((m for m in meta if isinstance(m, str)), None)
         if text:
-            schema["description"] = text
-        return schema
+            described["description"] = text
+        return described
     if origin in (Union, pytypes.UnionType):
         options = [a for a in get_args(hint) if a is not type(None)]
         if len(options) == 1:
@@ -194,7 +207,8 @@ def _type_schema(hint: Any) -> dict[str, Any]:
         return {"enum": [m.value for m in hint]}
     if dataclasses.is_dataclass(hint) and isinstance(hint, type):
         return _object_schema(
-            [(f.name, f.type if not isinstance(f.type, str) else typing.get_type_hints(hint)[f.name],
+            [(f.name,
+              f.type if not isinstance(f.type, str) else typing.get_type_hints(hint)[f.name],
               f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING)
              for f in dataclasses.fields(hint)])
     if typing.is_typeddict(hint):
@@ -206,9 +220,9 @@ def _type_schema(hint: Any) -> dict[str, Any]:
 
         def required(key: str, value: Any) -> bool:
             marker = get_origin(value)
-            if marker is getattr(typing, "NotRequired", None):
+            if marker in _NOT_REQUIRED:
                 return False
-            if marker is getattr(typing, "Required", None):
+            if marker in _REQUIRED:
                 return True
             return key in declared
 
@@ -228,8 +242,8 @@ def _object_schema(fields: list[tuple[str, Any, bool]]) -> dict[str, Any]:
     model may simply omit it."""
     properties = {}
     for name, hint, req in fields:
-        schema = _type_schema(hint)
-        properties[name] = _nullable(schema) if req and _optional(hint) and schema else schema
+        prop = _type_schema(hint)
+        properties[name] = _nullable(prop) if req and _optional(hint) and prop else prop
     required = [name for name, _hint, req in fields if req]
     schema: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
@@ -419,7 +433,7 @@ class ToolHost:
     async def _on_message(self, message: Any) -> bool | None:
         """Handle one push; False means stop serving."""
         if not isinstance(message, dict):
-            return
+            return None
         kind = message.get("type")
         if kind == "ready":
             if message.get("protocol") != PROTOCOL:
@@ -439,11 +453,17 @@ class ToolHost:
             call_id = message["call_id"]
             task = asyncio.create_task(self._serve_call(message), name=f"minimal-tool-{call_id}")
             self._calls[call_id] = task
-            task.add_done_callback(lambda _t, c=call_id: self._calls.pop(c, None))
+            task.add_done_callback(self._call_done(call_id))
         elif kind == "cancel":
-            task = self._calls.get(message.get("call_id", ""))
-            if task is not None:
-                task.cancel()
+            running = self._calls.get(message.get("call_id", ""))
+            if running is not None:
+                running.cancel()
+        return None
+
+    def _call_done(self, call_id: str) -> Callable[[asyncio.Task[None]], None]:
+        def forget(_task: asyncio.Task[None]) -> None:
+            self._calls.pop(call_id, None)
+        return forget
 
     async def _serve_call(self, message: dict[str, Any]) -> None:
         token = self.token

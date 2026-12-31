@@ -21,7 +21,6 @@ from minimal_sdk import (
 )
 
 
-
 async def collect(agen):
     return [item async for item in agen]
 

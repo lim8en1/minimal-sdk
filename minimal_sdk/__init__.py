@@ -14,13 +14,13 @@ from .errors import (
     AlreadyExists,
     EventsLost,
     InvalidRequest,
-    ReadOnly,
-    RunFailed,
     MinimalError,
     NotFound,
     PluginMissing,
     PluginRefused,
+    ReadOnly,
     RpcFailed,
+    RunFailed,
     ServerUnavailable,
     SessionEnded,
     Timeout,
@@ -34,7 +34,7 @@ from .session import RunOutcome, Session, SessionInfo
 from .sync import SyncClient, SyncSession, query_result_sync, query_sync
 from .tools import SdkTool, ToolCall, ToolHost, ToolResult, Toolset, tool
 from .types import *  # noqa: F403
-from .types import __all__ as _types_all  # type: ignore[attr-defined]
+from .types import __all__ as _types_all
 
 __version__ = "0.2.0"
 

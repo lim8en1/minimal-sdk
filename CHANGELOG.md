@@ -55,6 +55,9 @@ longer supported.
   awaited), `Options.retention`, `client.retention_classes()`,
   `set_retention()`, `Options.launched_by`, and `client.trust.status()` /
   `decide()` for project-directory trust (never decided by the SDK itself).
+- **Packaging:** `py.typed`, single-sourced version, classifiers, LICENSE;
+  ruff and mypy clean; CI (lint, Python 3.10-3.13, package build, protocol
+  pin check, integration against a built minimal); examples per area.
 - The sync facade covers all of it (`SyncClient.groups/costs/trust`,
   `watch`, `watch_status`, `query_result_sync`).
 

@@ -20,8 +20,9 @@ import inspect
 import logging
 import sys
 import threading
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from concurrent.futures import Future
-from typing import Any, AsyncIterator, Awaitable, Iterator, Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 from . import types as t
 from .client import AgentPreset, CommandInfo, MinimalClient, ModelInfo

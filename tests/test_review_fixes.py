@@ -8,14 +8,18 @@ import fcntl
 import os
 import shutil
 import tempfile
-from typing import NotRequired, Optional, TypedDict
+from typing import TypedDict
+
+try:
+    from typing import NotRequired
+except ImportError:  # Python 3.10
+    from typing_extensions import NotRequired
 
 import grpc
 import pytest
 
 from minimal_sdk import (
     AssistantMessage,
-    BackgroundTask,
     ErrorEvent,
     MinimalClient,
     MinimalError,
@@ -32,14 +36,14 @@ from minimal_sdk import (
     ToolResult,
     Toolset,
     VersionMismatch,
+    _transport,
     query_sync,
     tool,
 )
-from minimal_sdk import _transport
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 from minimal_sdk.session import Session
 
-from .fake_server import FakeServer, FakeStream, text_reply, turn_completed, launched
+from .fake_server import FakeServer, FakeStream, launched, text_reply, turn_completed
 
 
 def on_fake(fake, coro):
@@ -284,7 +288,7 @@ async def test_30_closing_a_session_unbinds_it(fake, options):
 
 def test_16_optional_without_default_is_required_and_nullable():
     @tool
-    def f(note: Optional[str], tag: Optional[str] = None) -> str:
+    def f(note: str | None, tag: str | None = None) -> str:
         "x"
         return ""
 

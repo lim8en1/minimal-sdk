@@ -1,14 +1,36 @@
 [project]
 name = "minimal-sdk"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Python SDK for the minimal agent harness"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "lim8en1" }]
+keywords = ["agents", "llm", "minimal", "grpc", "sdk"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
 dependencies = [
     "grpcio>=1.86.1",
     "protobuf>=7.35.1,<8",  # the generated code needs the 7.x runtime
 ]
+
+[project.urls]
+Repository = "https://github.com/lim8en1/minimal-sdk"
+Changelog = "https://github.com/lim8en1/minimal-sdk/blob/main/CHANGELOG.md"
+minimal = "https://github.com/lim8en1/minimal"
 
 [dependency-groups]
 dev = [
@@ -16,18 +38,54 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-timeout>=2.3",
+    "ruff>=0.8",
+    "mypy>=1.13",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "minimal_sdk/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["minimal_sdk"]
 
+[tool.hatch.build.targets.sdist]
+include = ["minimal_sdk", "proto", "scripts", "tests", "examples", "README.md",
+           "CHANGELOG.md", "LICENSE"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-timeout = 60
 asyncio_default_fixture_loop_scope = "function"
+timeout = 60
 testpaths = ["tests"]
 markers = ["integration: needs a built minimal-server (set MINIMAL_BUILD)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["minimal_sdk/_proto"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "B008",  # dataclass field defaults built by calls are deliberate
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["minimal_sdk"]
+exclude = ["minimal_sdk/_proto/"]
+check_untyped_defs = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["minimal_sdk._proto.*"]
+follow_imports = "skip"
+ignore_errors = true

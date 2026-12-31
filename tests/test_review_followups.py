@@ -7,24 +7,22 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
-from typing import Literal, Union
+from typing import Literal
 
 import pytest
 
 from minimal_sdk import (
-    EventsLost,
-    ResultMessage,
     AgentDefinition,
     AssistantMessage,
     CommandResult,
     Compaction,
     ConfirmationRequest,
+    EventsLost,
     MinimalClient,
     MinimalError,
-    Options,
     PermissionAllow,
+    ResultMessage,
     ServerUnavailable,
-    SessionLaunched,
     SyncClient,
     ThinkingBlock,
     ToolCall,
@@ -32,14 +30,15 @@ from minimal_sdk import (
     ToolResult,
     ToolResultBlock,
     Toolset,
+    _paths,
+    _transport,
     tool,
 )
-from minimal_sdk import _paths, _transport
 from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 from minimal_sdk.session import Session
 
-from .fake_server import FakeStream, text_reply, turn_completed, launched
+from .fake_server import FakeStream, launched, text_reply, turn_completed
 
 
 def on_fake(fake, coro):
@@ -351,7 +350,7 @@ async def test_explicit_schema_tools_and_error_results_end_to_end(fake, options)
 
 def test_schema_scalar_types_and_unions_exactly():
     @tool
-    def f(count: int, flag: bool, ratio: float, mode: Union[int, str],
+    def f(count: int, flag: bool, ratio: float, mode: int | str,
           kind: Literal[1, 2]) -> str:
         "x"
         return ""

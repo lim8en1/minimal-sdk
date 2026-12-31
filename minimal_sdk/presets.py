@@ -21,7 +21,6 @@ from typing import Any
 from . import _paths
 from .tools import Toolset, _check_name
 
-
 # Frontmatter keys the SDK owns: `extra` may not override them (the name must
 # equal the file stem, and the rest is what makes the preset work at all).
 RESERVED_KEYS = frozenset({"name", "hidden", "tools", "plugins", "tool_sources"})

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import enum
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal, Union
+from typing import Any, Literal
 
 # --- Content blocks -------------------------------------------------------
 
@@ -43,7 +44,7 @@ class ToolResultBlock:
     display: Any = None  # the tool's client-only display payload ({"kind": ...}), parsed
 
 
-ContentBlock = Union[TextBlock, ThinkingBlock, ToolUseBlock, ToolResultBlock]
+ContentBlock = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock
 
 
 # --- Messages ------------------------------------------------------------
@@ -403,12 +404,10 @@ class SessionEndedEvent:
     session_id: str
 
 
-Message = Union[
-    AssistantMessage, ResultMessage, StreamEvent, ToolExecution, ToolOutput,
-    SessionMetadata, SessionLaunched, SessionLaunchEnded, BackgroundTask, ErrorEvent, Notice,
-    CommandResult, TurnQueued, TurnStarted, TurnCanceled, Compaction,
-    SessionRewound, ResyncRequired, SessionIdle, SessionEndedEvent,
-]
+Message = (AssistantMessage | ResultMessage | StreamEvent | ToolExecution | ToolOutput |
+    SessionMetadata | SessionLaunched | SessionLaunchEnded | BackgroundTask | ErrorEvent |
+    Notice | CommandResult | TurnQueued | TurnStarted | TurnCanceled | Compaction |
+    SessionRewound | ResyncRequired | SessionIdle | SessionEndedEvent)
 
 
 # --- Server requests and callbacks ----------------------------------------
@@ -445,7 +444,7 @@ class PermissionDeny:
     stop_turn: bool = False  # end the turn instead of handing the denial back
 
 
-PermissionResult = Union[PermissionAllow, PermissionDeny]
+PermissionResult = PermissionAllow | PermissionDeny
 
 
 @dataclass
@@ -477,7 +476,7 @@ class PromptDismissed:
 
 
 _T = Any
-MaybeAwaitable = Union[_T, Awaitable[_T]]
+MaybeAwaitable = _T | Awaitable[_T]
 CanUseTool = Callable[[PermissionRequest], MaybeAwaitable]
 OnConfirmation = Callable[[ConfirmationRequest], MaybeAwaitable]
 OnPrompt = Callable[[PluginPrompt], MaybeAwaitable]
@@ -562,7 +561,8 @@ class Options:
     # as JSON) or a JSON object as text, e.g. {"cost-tracker": {"max_usd": 5}}.
     plugin_options: dict[str, Any] = field(default_factory=dict)
     # permissions and prompts
-    permission_mode: PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"] | None = None
+    permission_mode: (PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"]
+                      | None) = None
     can_use_tool: CanUseTool | None = None
     on_confirmation: OnConfirmation | None = None
     on_prompt: OnPrompt | None = None

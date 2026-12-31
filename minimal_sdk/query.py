@@ -5,7 +5,8 @@ from __future__ import annotations
 import dataclasses
 import types
 import typing
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from . import types as t
 from .client import MinimalClient
@@ -106,7 +107,7 @@ def build_output(output_type: Any, value: Any) -> Any:
         for f in dataclasses.fields(output_type):
             if f.name in value:
                 kwargs[f.name] = _build_field(hints.get(f.name, Any), value[f.name])
-        return output_type(**kwargs)
+        return typing.cast(Any, output_type)(**kwargs)
     return value
 
 

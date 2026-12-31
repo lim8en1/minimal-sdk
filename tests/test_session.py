@@ -9,15 +9,14 @@ from minimal_sdk import (
     AssistantMessage,
     CommandResult,
     MinimalClient,
-    Options,
     PermissionAllow,
     PermissionDeny,
     PromptAnswer,
     ResultMessage,
     SessionEndedEvent,
     SessionIdle,
-    StreamEvent,
     SessionLaunched,
+    StreamEvent,
     TextBlock,
     ToolUseBlock,
     query,
@@ -25,7 +24,7 @@ from minimal_sdk import (
 from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
-from .fake_server import FakeStream, text_reply, turn_completed, launched
+from .fake_server import FakeStream, launched, text_reply, turn_completed
 
 pytestmark = pytest.mark.asyncio
 

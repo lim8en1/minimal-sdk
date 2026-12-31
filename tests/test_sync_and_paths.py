@@ -4,8 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from minimal_sdk import AssistantMessage, ResultMessage, ServerUnavailable, SyncClient, query_sync
-from minimal_sdk import _paths
+from minimal_sdk import (
+    AssistantMessage,
+    ResultMessage,
+    ServerUnavailable,
+    SyncClient,
+    _paths,
+    query_sync,
+)
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
 

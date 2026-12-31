@@ -12,7 +12,6 @@ import pytest
 from minimal_sdk import (
     AgentDefinition,
     MinimalClient,
-    Options,
     ReadOnly,
     ResultMessage,
     RpcFailed,

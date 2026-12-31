@@ -38,8 +38,9 @@ def on_fake(fake, coro):
 
 async def foreign_turn(stream: FakeStream, text: str, *, prompt: bool = False) -> None:
     """Another client's whole turn on the same session (no request id of ours)."""
-    stream.service.turn_ids[stream.session_id] = stream.service.turn_ids.get(stream.session_id, 0) + 1
-    tid = stream.service.turn_ids[stream.session_id]
+    ids = stream.service.turn_ids
+    ids[stream.session_id] = ids.get(stream.session_id, 0) + 1
+    tid = ids[stream.session_id]
     await stream.send(turn_queued=pb.TurnQueuedEvent(turn_id=tid, text=text,
                                                      request_id="someone-else"))
     await stream.send(turn_started=pb.TurnStartedEvent(turn_id=tid))
@@ -226,7 +227,7 @@ async def test_owned_runs_are_attached_once_unowned_never(fake, options):
     assert attached.count("kid") == 1 and "tool-run" not in attached
     assert [s.first.attach.mode for s in fake.service.streams] == [pb.Attach.DRIVER] * len(attached)
     launches = [i for i in items if isinstance(i, SessionLaunched)]
-    assert {(l.launched_session_id, l.owned) for l in launches} >= {("kid", True)}
+    assert {(x.launched_session_id, x.owned) for x in launches} >= {("kid", True)}
     assert "kid output" in [i.text for i in items if isinstance(i, AssistantMessage)]
 
 

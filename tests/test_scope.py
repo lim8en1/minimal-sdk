@@ -370,7 +370,7 @@ def test_another_clients_work_stays_theirs_when_it_ends_or_grows_during_the_runs
     assert not scope.observe(Completed())
 
 
-def test_a_run_launched_outside_any_turn_of_a_session_the_run_owns_is_the_runs_an_unowned_ones_end_wakes_nothing():
+def test_a_launch_outside_any_turn_of_an_owned_session_is_the_runs_unowned_end_wakes_nothing():
     scope = OwnTurnScope("mine", Role.OWNER)
     scope.submitted()
     assert scope.observe(Queued(1, "mine"))
