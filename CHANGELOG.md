@@ -61,6 +61,52 @@ longer supported.
 - The sync facade covers all of it (`SyncClient.groups/costs/trust`,
   `watch`, `watch_status`, `query_result_sync`).
 
+### Fixed (repository review)
+
+- **Closing a client detaches what it only joined:** sessions from
+  `attach()`, a live `resume()` or `watch()` (promoted or not) are detached
+  on `close()`, never terminated; only sessions this client owns end.
+- **Hangs:** a dead stream writer fails pending writes; `receive_response()`
+  ends when its submission is done even if its last event was read elsewhere
+  (an event that ends several submissions reaches each); breaking out while
+  child output settles loses nothing; a stream end fails a pending
+  `set_model`/`set_agent`; a finished stream's prompt tasks are cancelled.
+- **Turn scoping:** after an overflow or resumed resync the session-wide scope
+  is rebuilt from the snapshot (another client's running turn is no longer
+  claimed); commands are always scoped as their sender's (a joined client's
+  own command prompts are answered, as in the C++ client); errors belong to
+  the turn that caused them (a refusal's error no longer marks the next
+  result failed; subagent results carry their errors); a rewind discards a
+  half-assembled message.
+- **Typed results:** a failed run is kept (detached), not terminated; a result
+  that doesn't fit `output_type` raises `RunFailed`; `output_type` must be a
+  plain dataclass or TypedDict.
+- **Tools:** `typing_extensions.TypedDict` schemas; bare `list`/`tuple`/`set`
+  and fixed-length tuples; `Annotated` descriptions on dataclass fields;
+  positional-only parameters refused; `ToolHost.close()` stops the
+  subscription before cancelling calls (no reconnect after close); a reused
+  call id is safe; a handler's own `CancelledError` is answered as an error.
+- **Connection:** relative socket and binary paths are made absolute (the
+  server runs in `/`); `unix:path` targets; a server handover connects to the
+  successor instead of waiting it out (socket identity, as in the C++
+  client); every connect failure is a `MinimalError`; start-up `OSError`s are
+  `ServerUnavailable`; a fork or session that fails to open after the server
+  created it is deleted; JSON-text `cost-tracker` options with `budget_usd`;
+  session options no longer share mutable fields with the client's.
+- **Sync API:** `SyncSession.ended/cancel_queued/background_tools/rewind_step/redo`
+  and `query()`'s request id; `SyncClient.attach/get_messages/run_command/
+  plugin_subscribe/server_info`; `delete_session(keep_launched=)` returns ids.
+- **Presets:** sdk-tools permission slices must be maps; tool keys over 64
+  characters are refused.
+- **promote()** binds the session for SDK tool calls (a watcher never binds).
+- **Examples:** 04's policy fails closed (no shell syntax, no incomplete
+  requests); 08 cleans its group up on failure; `--keep` uses the `keep`
+  retention class; `run_all.py` forwards `--keep` and fails on an empty
+  selection.
+- **CI and tests:** the generated-code check catches new files; an empty
+  protocol pin fails; fake-server script errors fail their test; several
+  tests tightened so they fail when the behaviour they name regresses.
+
 ## 0.1.0
 
 Initial release: sessions over gRPC, streaming, permission/prompt callbacks,
