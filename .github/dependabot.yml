@@ -1,0 +1,19 @@
+# Weekly update PRs: the workflow's pinned actions (the SHA and its version
+# comment move together) and uv.lock. Each ecosystem's updates come as one PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
