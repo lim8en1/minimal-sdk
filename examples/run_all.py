@@ -1,13 +1,12 @@
 """Run every example against a real server and report which passed.
 
-    uv run python examples/run_all.py                       # all, default models
+    uv run python examples/run_all.py                       # all, the server's default model
     uv run python examples/run_all.py 03 07                 # some
     uv run python examples/run_all.py --model P/M           # one model for all
     uv run python examples/run_all.py --keep                # keep their sessions
 
-Single-agent examples default to a small fast model; the concurrent ones
-(07 subagents, 08 fan-out) to one that handles parallel requests -- see
-_common.py. Each example checks its own outcome and exits non-zero on failure.
+Each example checks its own outcome and exits non-zero on failure. See
+README.md for the models they were verified on.
 """
 
 from __future__ import annotations

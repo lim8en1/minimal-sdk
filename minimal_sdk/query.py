@@ -1,4 +1,4 @@
-"""query(): one prompt, one session, streamed -- the SDK's `minimal -p`."""
+"""query(): one prompt, one session, streamed -- the SDK's `minimal run`."""
 
 from __future__ import annotations
 

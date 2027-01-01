@@ -5,3 +5,7 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Local: review reports, agent worktrees
+.minimal/
+.claude/

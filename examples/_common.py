@@ -2,7 +2,7 @@
 
 Every example takes:
 
-  --model PROVIDER/MODEL   the model to run (each example has a sensible default)
+  --model PROVIDER/MODEL   the model to run (default: the server's default model)
   --server TARGET          a server socket/address (default: the local one, started if needed)
   --keep                   keep the sessions (retention "keep"; default "scratch" -- purged at end)
 
@@ -24,9 +24,6 @@ from typing import Any
 
 from minimal_sdk import AssistantMessage, Options, ResultMessage, ToolExecution
 
-SINGLE_AGENT_MODEL = "mistral-nemo-chonk-nano@high"
-CONCURRENT_MODEL = "deepseek-v4.1-flash-1214@high"
-
 SANDBOX_FILES = {
     "README.md": "# Inventory service\n\nTracks parts in the warehouse. See inventory.py.\n",
     "inventory.py": (
@@ -42,11 +39,12 @@ SANDBOX_FILES = {
 }
 
 
-def parse_args(description: str, default_model: str = SINGLE_AGENT_MODEL,
+def parse_args(description: str,
                extra: Callable[[argparse.ArgumentParser], None] | None = None
                ) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--model", default=default_model)
+    parser.add_argument("--model", default=None,
+                        help="a model from your providers.json (default: the server's default)")
     parser.add_argument("--server", default=None)
     parser.add_argument("--keep", action="store_true", help="keep the sessions afterwards")
     if extra is not None:

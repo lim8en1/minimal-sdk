@@ -28,11 +28,13 @@ uv run python examples/08_fan_out.py --runs 32      # 32 parallel runs in one gr
 
 Every example (and `run_all.py`) takes `--model`, `--server` and `--keep`.
 
-**Models.** The single-agent examples default to
-`mistral-nemo-chonk-nano@high`; the concurrent ones (07, 08)
-to `deepseek-v4.1-flash-1214@high`, which handles many
-parallel requests. Pass `--model` to use another one from your
-`providers.json` (`MinimalClient.list_models()` lists them).
+**Models.** The examples run on the server's default model; `--model`
+picks another one from your `providers.json` (`MinimalClient.list_models()`
+lists them). They were verified on `mistral-nemo-chonk-nano@high` (the
+single-agent flows) and `deepseek-v4.1-flash-1214@high` (07 and 08, which
+send many parallel requests -- 08 also at `--runs 16` and `--runs 32`). A
+small model can word its answers differently; each example checks only what
+its flow guarantees.
 
 **What they leave behind.** Sessions are purged at their end (with `--keep`
 they are kept, retention class `keep`), 08 deletes its group (even when a run

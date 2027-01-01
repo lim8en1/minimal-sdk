@@ -2,7 +2,7 @@
 
 The children are presets defined here (AgentDefinition); the SDK attaches to
 each owned child, so their output arrives in the same stream, tagged with the
-child's session id. Use a model that handles concurrency (the default).
+child's session id. Pick a model that handles parallel requests (--model).
 
     uv run python examples/07_subagents.py
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
-from _common import CONCURRENT_MODEL, Sandbox, expect, options, parse_args, show
+from _common import Sandbox, expect, options, parse_args, show
 
 from minimal_sdk import (
     AgentDefinition,
@@ -34,7 +34,7 @@ def allow_spawns(request) -> PermissionAllow | PermissionDeny:
 
 
 async def main() -> None:
-    args = parse_args(__doc__, CONCURRENT_MODEL)
+    args = parse_args(__doc__)
     with Sandbox() as project:
         run = options(args, project, can_use_tool=allow_spawns)
         reader_name = reader.install()

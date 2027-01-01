@@ -25,7 +25,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.integration)
             if not BUILD:
                 item.add_marker(pytest.mark.skip(
-                    reason="set MINIMAL_BUILD to a built minimal tree (e.g. <minimal>/build)"))
+                    reason="set MINIMAL_BUILD to a built minimal tree (e.g. ../minimal/build)"))
 
 
 @pytest.fixture(scope="module")

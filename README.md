@@ -1,6 +1,6 @@
 # minimal-sdk
 
-A Python SDK for the minimal agent harness. You can use it to:
+A Python SDK for [minimal](https://github.com/lim8en1/minimal), the agent harness. You can use it to:
 
 - drive sessions from Python: send prompts, stream replies, answer permission
   prompts, resume and fork sessions;
@@ -233,11 +233,12 @@ presets yourself.
 uv sync
 uv run ruff check . && uv run mypy                   # lint and types
 uv run pytest                                        # unit tests (fake server)
-MINIMAL_BUILD=<minimal>/build uv run pytest          # + integration, real server
-scripts/sync_proto.sh <minimal>                          # re-vendor the protos
+MINIMAL_BUILD=<minimal>/build uv run pytest         # + integration, real server
+scripts/sync_proto.sh <minimal>                      # re-vendor the protos
 ```
 
-`<minimal>` is a checkout of minimal (built, for the integration tests).
+`<minimal>` is a checkout of [minimal](https://github.com/lim8en1/minimal)
+(built, for the integration tests).
 
 - **CI** (`.github/workflows/ci.yml`): lint, the unit suite on Python
   3.10–3.13, a package build, a check that the vendored protos and generated

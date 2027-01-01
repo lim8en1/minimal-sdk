@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
-from _common import CONCURRENT_MODEL, Sandbox, expect, options, parse_args
+from _common import Sandbox, expect, options, parse_args
 
 from minimal_sdk import MinimalClient, ResultMessage
 
@@ -44,7 +44,7 @@ async def watch(client: MinimalClient, group_id: str, seen: set[str]) -> None:
 
 
 async def main() -> None:
-    args = parse_args(__doc__, CONCURRENT_MODEL, extra=lambda p: p.add_argument(
+    args = parse_args(__doc__, extra=lambda p: p.add_argument(
         "--runs", type=int, default=len(QUESTIONS), help="parallel runs (questions repeat)"))
     questions = [QUESTIONS[i % len(QUESTIONS)] for i in range(args.runs)]
     with Sandbox() as project:
