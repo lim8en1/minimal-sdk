@@ -2,7 +2,7 @@
 
 ## 1.3.0 (unreleased; tracks minimal main)
 
-- The protocol is synced from minimal main (bdbd79bef).
+- The protocol is synced from minimal main (c6ba49265).
 - **Presets name their plugins in one `plugins:` map** (minimal main removed
   a preset's `tools:`, `plugins:` list, `tool_config:` and `tool_sources:`).
   `AgentDefinition` renders the map: `tools` are offered through the plugin
@@ -16,6 +16,24 @@
   preset), and a tool no bundled plugin registers must be named through
   `plugins={"<plugin>": {"enabled_tools": [...]}}`. Needs a minimal built
   from main.
+- **JSON contracts (nodes).** Output schemas built from types are strict:
+  closed, every key required, a defaulted field nullable (`null` is the
+  default), so the server sends them `strict` and the provider enforces them
+  while decoding; `str | None` no longer loses its `null`.
+  `strict_compatible()` mirrors the server's check. New: `input_type=` on
+  `query()`/`query_result()` (and their sync forms) gives the node an input
+  schema and sends a value prompt as JSON (`encode_input`); a rejected input
+  raises `InputRejected`, a result submitted on the last allowed round
+  `PartialResult` (unless `allow_partial=True`), and a run with no result
+  says how it ended. Node presets no longer read `AGENTS.md` or saved memory
+  (`context_contributors`), `AgentDefinition.result_description` sets the
+  node's `description`, `output_type` works with a named node preset, and
+  `Enum` and nested TypedDict results are rebuilt. `minimal_sdk.contracts`
+  holds the schema builders. Examples 11-13: JSON in and out, text in and
+  JSON out, and a node pipeline.
+- `AgentDefinition.subagents` is the subagents plugin's permission list
+  (minimal main replaced its `allowed` option); 1.2's
+  `tool_config.subagents.allowed` converts the same way.
 - `client.trust` raises `MinimalError` when the server's answer is not a
   JSON object, and `watch_status()` given neither scope says it takes exactly
   one.

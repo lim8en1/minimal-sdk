@@ -240,7 +240,7 @@ print(await client.costs.totals(group=group.group_id))
 - **Costs:** `client.costs.totals(session_id)` (with its subagents) or
   `totals(group=...)`, and `costs.subscribe()` for live totals.
 
-## Typed results
+## Typed results and JSON contracts
 
 ```python
 @dataclass
@@ -252,12 +252,35 @@ class Verdict:
 verdict = await query_result("Does this diff look safe?", Verdict)
 ```
 
-`output_type` turns the agent into a node (minimal's `node` plugin): its
-`output_schema` is built from the type (dataclasses and TypedDicts, nested),
-the model must finish with `submit_result`, and you get the result as that
-type. A run that calls `report_failure` raises `RunFailed`. With
-`AgentDefinition(input_schema=..., output_schema=...)` you can write node
-presets yourself.
+`output_type` turns the agent into a node (minimal's `node` plugin): the
+model must finish with `submit_result`, and you get the result as that type.
+
+- **Strict output.** The `output_schema` built from the type (dataclasses
+  and TypedDicts, nested; `Literal` and `Enum` become enums) is closed and
+  fully required at every level, a defaulted field nullable (`null` means
+  the default). The server then sends it `strict`, and the provider
+  enforces it while decoding. `Any`, open `dict`s and fixed-length tuples
+  can't be strict: such a result is still validated, with retries.
+  `strict_compatible(output_schema_for(T))` tells which you get.
+- **JSON input.** `input_type=T` gives the node an `input_schema`, and the
+  prompt may be a value (a dataclass instance, a dict), sent as JSON. The
+  server checks it before the model runs; a bad one raises `InputRejected`.
+  Without `input_type`, the prompt is free text.
+- **Outcomes.** `report_failure` raises `RunFailed`, and so does a result
+  that doesn't fit the type. A result submitted on the last round the step
+  limit (`extra={"steps": N}`) allowed raises `PartialResult`, carrying the
+  output and the session to resume, unless `allow_partial=True`.
+- **The node's context** is its instructions and your permission rules
+  only: no `AGENTS.md` and no saved memory, so it behaves the same in any
+  directory. `result_description` tells the model what a good result is.
+- **Named node presets** (`Options(agent="node-extract")`) keep their own
+  contracts; `output_type` still converts the result.
+
+Nodes chain naturally: one node's output type is the next one's input
+type, and plain code between them checks what a schema can't express and
+transforms the value. `examples/13_node_pipeline.py` does exactly that.
+With `AgentDefinition(input_schema=..., output_schema=...)` you can write
+node presets by hand (`minimal_sdk.contracts` builds both schemas from types).
 
 ## Session control
 

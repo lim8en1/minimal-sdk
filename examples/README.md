@@ -18,6 +18,9 @@ and exit non-zero when it isn't what they expect.
 | `08_fan_out.py` | parallel runs in a group, with budgets, live status and costs (`--runs N` for more) |
 | `09_shared_session.py` | two clients driving one session, and a watcher |
 | `10_sync.py` | the blocking API (`query_sync`, `SyncClient`) |
+| `11_json_in_json_out.py` | a node with both JSON contracts: a typed input (a bad one is refused before the model runs) and a strict typed result |
+| `12_text_in_json_out.py` | free text in, a strict typed result out, checked against the text; a text with nothing to extract ends in `report_failure` |
+| `13_node_pipeline.py` | three nodes chained by their contracts, with deterministic checks, a retry, and a code transformation between them |
 
 ```sh
 uv run python examples/01_query.py                  # one
@@ -31,7 +34,7 @@ Every example (and `run_all.py`) takes `--model`, `--server` and `--keep`.
 **Models.** The examples run on the server's default model; `--model`
 picks another one from your `providers.json` (`MinimalClient.list_models()`
 lists them). They were verified on `mistral-nemo-chonk-nano@high` (the
-single-agent flows) and `deepseek-v4.1-flash-1214@high` (07 and 08, which
+single-agent flows, 11-13 included) and `deepseek-v4.1-flash-1214@high` (07 and 08, which
 send many parallel requests -- 08 also at `--runs 16` and `--runs 32`). A
 small model can word its answers differently; each example checks only what
 its flow guarantees.
