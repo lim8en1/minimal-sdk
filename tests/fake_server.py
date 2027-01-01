@@ -249,6 +249,11 @@ class FakeService(pb_grpc.SessionServiceServicer):
                                           else [f"{request.session_id}-child"])
         return pb.DeleteSessionResponse(deleted_session_ids=deleted)
 
+    async def ListAgentPresets(self, request: Any, context: Any) -> Any:
+        return pb.ListAgentPresetsResponse(default_agent_preset="helper", presets=[
+            pb.AgentPresetSummary(name="rc-analysis", description="root causes",
+                                  display_name="RC analysis")])
+
     async def UpdateSession(self, request: pb.UpdateSessionRequest, context: Any) -> Any:
         self.update_requests.append(request)
         if self.update_status is not None:

@@ -212,8 +212,12 @@ async def test_a_sessions_options_do_not_share_mutable_fields(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
         session.options.plugin_options["other"] = {}
+        # A plugin's own options too: a shallow copy shared these (M13).
+        session.options.plugin_options["cost-tracker"]["max_usd"] = 99
         session.options.signals.append("b")
         session.options.toolsets.append("x")
+        other = await client.create_session()
+        assert other.options.plugin_options == {"cost-tracker": {"max_usd": 1}}
     assert options.plugin_options == {"cost-tracker": {"max_usd": 1}}
     assert options.signals == ["a"]
     assert options.toolsets == []

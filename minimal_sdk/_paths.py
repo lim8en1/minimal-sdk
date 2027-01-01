@@ -11,6 +11,8 @@ import os
 import warnings
 from pathlib import Path
 
+from .errors import MinimalError
+
 UNIX_SCHEME = "unix://"
 UNIX_PREFIX = "unix:"
 # sockaddr_un.sun_path is 104 bytes on macOS (108 on Linux), NUL included.
@@ -34,6 +36,19 @@ def _env_dir(var: str) -> Path | None:
     return path
 
 
+def _home(what: str) -> Path:
+    """$HOME, which must be set and absolute (HomeOrThrow): the passwd entry
+    is not consulted, as the minimal binaries do not, and a relative value
+    would resolve against this process's cwd here and against "/" in a
+    spawned server. Asked only when no MINIMAL_* or XDG variable answers."""
+    home = os.environ.get("HOME")
+    if not home:
+        raise MinimalError(f"cannot resolve the {what} directory: $HOME is unset")
+    if not os.path.isabs(home):
+        raise MinimalError(f"cannot resolve the {what} directory: $HOME is relative ({home!r})")
+    return Path(home)
+
+
 def config_dir() -> Path:
     """$MINIMAL_CONFIG_DIR, else $XDG_CONFIG_HOME/minimal, else ~/.config/minimal."""
     explicit = _env_dir("MINIMAL_CONFIG_DIR")
@@ -42,7 +57,7 @@ def config_dir() -> Path:
     xdg = _env_dir("XDG_CONFIG_HOME")
     if xdg is not None:
         return xdg / "minimal"
-    return Path.home() / ".config" / "minimal"
+    return _home("config") / ".config" / "minimal"
 
 
 def data_dir() -> Path:
@@ -53,7 +68,7 @@ def data_dir() -> Path:
     xdg = _env_dir("XDG_DATA_HOME")
     if xdg is not None:
         return xdg / "minimal"
-    return Path.home() / ".local" / "share" / "minimal"
+    return _home("data") / ".local" / "share" / "minimal"
 
 
 def default_socket_path() -> Path:
@@ -70,19 +85,29 @@ def _unix(path: Path) -> str:
     return UNIX_SCHEME + text
 
 
+def _expand_tilde(path: str) -> str:
+    """A leading "~" or "~/" becomes $HOME (ExpandTilde); "~user" is left as
+    written, and so is everything when $HOME is unset or empty."""
+    if not path.startswith("~") or (len(path) > 1 and path[1] != "/"):
+        return path
+    home = os.environ.get("HOME")
+    return home + path[1:] if home else path
+
+
 def resolve_target(server: str | os.PathLike[str] | None) -> str:
     """Turn a user-supplied server into a gRPC target.
 
     None -> the default unix socket. A unix socket URI ("unix://path" or
     gRPC's "unix:path") and a path (absolute, ./, ../, or *.sock, or any
     PathLike) become unix://<absolute path>: a spawned server runs in "/", so
-    a relative path would name a different socket there. Any other string
-    containing "://", or shaped host:port, is used as-is.
+    a relative path would name a different socket there. A leading "~" is
+    expanded first, as `minimal --server` does. Any other string containing
+    "://", or shaped host:port, is used as-is.
     """
     if server is None:
         return _unix(default_socket_path())
     if isinstance(server, os.PathLike):
-        return _unix(Path(server).resolve())
+        return _unix(Path(_expand_tilde(os.fspath(server))).resolve())
     text = str(server)
     if text.startswith(UNIX_SCHEME):
         return _unix(Path(os.path.abspath(text[len(UNIX_SCHEME):])))
@@ -90,6 +115,7 @@ def resolve_target(server: str | os.PathLike[str] | None) -> str:
         return _unix(Path(os.path.abspath(text[len(UNIX_PREFIX):])))
     if "://" in text:
         return text
+    text = _expand_tilde(text)
     looks_like_path = (
         text.startswith(("/", "./", "../")) or text.endswith(".sock")
     )

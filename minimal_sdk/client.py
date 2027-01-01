@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import json
 import logging
@@ -45,6 +46,7 @@ class AgentPreset:
     name: str
     description: str = ""
     color: str = ""
+    display_name: str = ""  # the name to show (the file stem is `name`); "" = use name
 
 
 @dataclasses.dataclass
@@ -84,12 +86,19 @@ def _group(g: pb.GroupSummary) -> t.GroupInfo:
 
 
 def _encode_options(options: dict[str, Any] | None) -> dict[str, str]:
-    """plugin_options' wire shape: plugin -> a JSON object as text (None deletes, on update)."""
+    """plugin_options' wire shape: plugin -> a JSON object as text.
+
+    Each value must be an object (a dict, or JSON text of one): the server
+    refuses anything else. To remove a key on update, send it as None inside
+    the plugin's object -- {"cost-tracker": {"max_usd": None}}.
+    """
     out: dict[str, str] = {}
     for plugin, value in (options or {}).items():
         if value is None:
-            out[plugin] = "null"
-        elif isinstance(value, str):
+            raise TypeError(
+                f"plugin_options[{plugin!r}] is None; the server takes an object per "
+                f"plugin -- to remove a key on update, pass {{{plugin!r}: {{'key': None}}}}")
+        if isinstance(value, str):
             out[plugin] = value
         elif isinstance(value, dict):
             out[plugin] = json.dumps(value)
@@ -172,7 +181,8 @@ class Groups:
                      plugin_options: dict[str, Any] | None = None,
                      add_session_ids: _List[str] | None = None,
                      cwd: str | os.PathLike[str] | None = None) -> t.GroupInfo:
-        """Change what is given; plugin_options merge per plugin (None deletes one)."""
+        """Change what is given. plugin_options merge per plugin, key by key: a
+        key given as None is removed ({"cost-tracker": {"max_usd": None}})."""
         options = dict(plugin_options or {})
         if budget_usd is not None:
             cost = _plugin_option(options, "cost-tracker")
@@ -339,11 +349,14 @@ class MinimalClient:
             if self._channel is not None:
                 return self
             toolsets = self._served_toolsets(self.options)  # validate before any I/O
-            budget_end = asyncio.get_running_loop().time() + _transport.STARTUP_TIMEOUT
+            # ONE budget for reaching a server, handovers included, as
+            # ConnectAndHold has: every wait for a server to come up or to go
+            # is clipped to what is left of it.
+            budget_end = time.monotonic() + _transport.STARTUP_TIMEOUT
             for handovers in range(_transport.MAX_HANDOVERS + 1):
                 spawned = await _transport.ensure_server(
                     self.target, autospawn=self.options.autospawn,
-                    server_bin=self.options.server_bin)
+                    server_bin=self.options.server_bin, deadline=budget_end)
                 # Which server a refusal below can come from: this socket file
                 # or a later one -- never a successor bound after the hold.
                 reached = _transport.socket_file_id(_paths.socket_path_of(self.target))
@@ -358,9 +371,7 @@ class MinimalClient:
                         raise ServerUnavailable(
                             f"the server at {self.target} turned this client away "
                             f"({draining or 'shutting down'})") from None
-                    await _transport.wait_for_next_server(
-                        self.target, time.monotonic()
-                        + max(0.0, budget_end - asyncio.get_running_loop().time()), reached)
+                    await _transport.wait_for_next_server(self.target, budget_end, reached)
                 except BaseException:
                     await self._drop_channel()
                     raise
@@ -498,8 +509,9 @@ class MinimalClient:
         base = options or self.options
         merged = dataclasses.replace(
             base, **{k: v for k, v in overrides.items() if v is not None})
-        # The mutable fields too: replace() alone would share them.
-        merged.plugin_options = dict(merged.plugin_options)
+        # The mutable fields too: replace() alone would share them, and a
+        # plugin's own options dict is as mutable as the outer one.
+        merged.plugin_options = copy.deepcopy(merged.plugin_options)
         merged.signals = list(merged.signals)
         merged.toolsets = list(merged.toolsets)
         return merged
@@ -727,7 +739,8 @@ class MinimalClient:
         """(presets, default_agent_preset), project-local presets included."""
         response = await self._unary("ListAgentPresets",
             pb.ListAgentPresetsRequest(project_root=_project_root(cwd)))
-        return ([AgentPreset(p.name, p.description, p.color) for p in response.presets],
+        return ([AgentPreset(p.name, p.description, p.color, p.display_name)
+                 for p in response.presets],
                 response.default_agent_preset)
 
     async def list_commands(self, *, cwd: str | os.PathLike[str] | None = None,

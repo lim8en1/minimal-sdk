@@ -153,13 +153,15 @@ async def test_watch_status_applies_snapshots_deltas_and_resyncs(fake, options):
 async def test_group_budgets_and_optional_fields(fake, options):
     async with MinimalClient(options) as client:
         group, created = await client.groups.create("batch", budget_usd=10, title="")
-        await client.groups.update("g1", status="ok", plugin_options={"x": None})
+        await client.groups.update("g1", status="ok", plugin_options={"x": {"k": None}})
+        with pytest.raises(TypeError, match="remove a key"):  # the server refuses a null
+            await client.groups.update("g1", plugin_options={"x": None})
     create, update = fake.service.group_requests
     assert json.loads(create.plugin_options["cost-tracker"]) == {"group_max_usd": 10}
     assert create.HasField("title") and create.title == ""  # "" = the user chose none
     assert created and group.plugin_options["cost-tracker"] == {"group_max_usd": 10}
     assert update.HasField("status") and not update.HasField("name")  # only what was given
-    assert update.plugin_options["x"] == "null"  # a null deletes the plugin's options
+    assert json.loads(update.plugin_options["x"]) == {"k": None}  # removes key k
 
 
 # --- stops and typed results ----------------------------------------------------------------

@@ -10,9 +10,11 @@ the liveness pipe reports the server died during startup.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import select
 import shutil
+import socket as socketlib
 import stat
 import subprocess
 import threading
@@ -48,6 +50,7 @@ def make_channel(target: str) -> grpc.aio.Channel:
 
 
 async def _probe(target: str, timeout: float) -> bool:
+    """The gRPC handshake: does a server answer on `target` within `timeout`."""
     channel = make_channel(target)
     try:
         await asyncio.wait_for(channel.channel_ready(), timeout)
@@ -56,6 +59,45 @@ async def _probe(target: str, timeout: float) -> bool:
         return False
     finally:
         await channel.close()
+
+
+ACCEPTING, ABSENT, REFUSED, UNKNOWN = "accepting", "absent", "refused", "unknown"
+
+
+def socket_state(path: Path) -> str:
+    """What a plain non-blocking connect() to the socket file says (ProbeSocket).
+
+    gRPC cannot tell "nothing there" from "not yet": against a missing or
+    dead socket the handshake retries until its timeout. ENOENT (absent) and
+    ECONNREFUSED (a stale file a dead server left) answer at once; EAGAIN /
+    EINPROGRESS (a full backlog) mean something listens, for the handshake to
+    judge; anything else is unknown.
+    """
+    sock = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
+    try:
+        sock.setblocking(False)
+        sock.connect(str(path))
+        return ACCEPTING
+    except (BlockingIOError, InterruptedError):
+        return ACCEPTING
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return ABSENT
+        if error.errno == errno.ECONNREFUSED:
+            return REFUSED
+        return UNKNOWN
+    finally:
+        sock.close()
+
+
+async def server_answers(target: str, timeout: float) -> bool:
+    """Whether a server answers on `target` (ServerAnswers): the raw connect
+    rules out an absent or dead socket at once; only one that accepts -- or
+    one it cannot judge -- gets the handshake and its timeout."""
+    sock = _paths.socket_path_of(target)
+    if sock is not None and socket_state(sock) in (ABSENT, REFUSED):
+        return False
+    return await _probe(target, timeout)
 
 
 def _executable_file(path: str) -> bool:
@@ -85,18 +127,32 @@ def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
     )
 
 
+FATAL_MARKERS = ("FATAL", "startup aborted", "failed to exec")  # NewLogTail's
+NOISE_MARKERS = ("[info]", "[warning]")
+
+
 def _log_tail(log: Path, start: int, limit: int = 4000) -> str:
-    """What the server logged since `start`: its FATAL lines first (they say
-    why it died), then the tail, within `limit` characters."""
+    """What the server logged since `start` (NewLogTail): its fatal lines
+    first -- FATAL, "startup aborted", "failed to exec": they say why it died
+    -- then the most recent other lines, info and warning noise left out,
+    within `limit` characters."""
     try:
         with log.open("rb") as handle:
             handle.seek(start)
             text = handle.read().decode(errors="replace")
     except OSError:
         return ""
-    fatal = "\n".join(line for line in text.splitlines() if "FATAL" in line)[-limit // 2:]
+    fatal_lines: list[str] = []
+    rest_lines: list[str] = []
+    for line in text.splitlines():
+        if any(marker in line for marker in FATAL_MARKERS):
+            fatal_lines.append(line)
+        elif not any(marker in line for marker in NOISE_MARKERS):
+            rest_lines.append(line)
+    fatal = "\n".join(fatal_lines)[-limit // 2:]
+    rest = "\n".join(rest_lines)
     room = max(limit - len(fatal) - 1, 0)
-    tail = text[-room:] if room else ""
+    tail = rest[-room:] if room else ""
     return (fatal + "\n" + tail).strip() if fatal else tail.strip()
 
 
@@ -128,11 +184,20 @@ class _SpawnLock:
             self.fd = None
 
 
+def _open_log(log: Path) -> int:
+    """The spawn log for the server's output; /dev/null when it will not open
+    (as the C++ client does): a missing log must not stop the server."""
+    try:
+        return os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError:
+        return os.open(os.devnull, os.O_WRONLY)
+
+
 def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen, int]:
     read_end, write_end = os.pipe()  # pass_fds makes the write end the child's alone
     try:
         with open(os.devnull, "rb") as devnull:
-            log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            log_fd = _open_log(log)
             try:
                 process = subprocess.Popen(
                     [str(binary), "--listen", str(socket),
@@ -160,17 +225,44 @@ def _pipe_closed(read_end: int) -> bool:
     return os.read(read_end, 1) == b""
 
 
+def _acquire(lock: _SpawnLock) -> bool:
+    """try_acquire, with a filesystem failure (a read-only dir, no fds left)
+    reported as ServerUnavailable naming the lock file."""
+    try:
+        return lock.try_acquire()
+    except OSError as error:
+        raise ServerUnavailable(f"cannot open the spawn lock {lock.path}: {error}") from error
+
+
+def _left(deadline: float) -> float:
+    return deadline - time.monotonic()
+
+
+def _probe_timeout(deadline: float) -> float:
+    """A probe within what is left of the budget; floored, so a caller with
+    almost none left still gets one real handshake."""
+    return min(max(_left(deadline), POLL_INTERVAL), PROBE_TIMEOUT)
+
+
 async def ensure_server(
     target: str,
     *,
     autospawn: bool = True,
     server_bin: str | os.PathLike[str] | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Return once `target` accepts connections, spawning a server if allowed.
 
-    Returns whether this call started the server.
+    ONE budget -- `deadline` (time.monotonic()), else STARTUP_TIMEOUT from
+    now -- covers every wait here, as EnsureServerRunning's does: another
+    client's start (the spawn lock) and our own. Nothing is spawned once it
+    is spent: a server started after the failure was reported would outlive
+    it. Returns whether this call started the server.
     """
-    if await _probe(target, PROBE_TIMEOUT):
+    if deadline is None:
+        deadline = time.monotonic() + STARTUP_TIMEOUT
+    budget = f"{STARTUP_TIMEOUT:.0f}s"
+    if await server_answers(target, _probe_timeout(deadline)):
         return False
     socket = _paths.socket_path_of(target)
     if not autospawn or socket is None:
@@ -178,44 +270,66 @@ async def ensure_server(
 
     binary = find_server_binary(server_bin)
     data = _paths.data_dir()
-    data.mkdir(parents=True, exist_ok=True)
-    socket.parent.mkdir(parents=True, exist_ok=True)
+    log = data / "server-spawn.log"
+    # The log's and the lock's directories exist before anything opens them.
+    for directory in (data, socket.parent):
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise ServerUnavailable(f"cannot create {directory}: {error}") from error
 
     lock = _SpawnLock(socket)
-    if not lock.try_acquire():
+    waited = False  # on another client's start: what a spent budget went to
+    if not _acquire(lock):
         # Another client is spawning. Wait for its lock; once we hold it, the
         # re-probe below finds its server -- or, if it failed or died, we
         # spawn one ourselves (as the C++ client does).
-        deadline = time.monotonic() + LOCK_WAIT
-        while not lock.try_acquire():
+        waited = True
+        while not _acquire(lock):
             if time.monotonic() >= deadline:
                 raise ServerUnavailable(
                     f"another client's server start at {socket} did not finish within "
-                    f"{LOCK_WAIT:.0f}s (log: {data / 'server-spawn.log'})")
-            await asyncio.sleep(POLL_INTERVAL)
+                    f"{budget} (log: {log})")
+            await asyncio.sleep(min(POLL_INTERVAL, max(_left(deadline), 0.0)))
 
     try:
-        # Re-probe under the lock: the previous holder may have just finished.
-        # No socket file means nothing listens -- skip the probe's timeout.
-        if socket.exists() and await _probe(target, PROBE_TIMEOUT):
+        # Re-probed under the lock: the previous holder may have just finished.
+        # Free on the common path -- the raw connect answers an absent or dead
+        # socket at once.
+        if await server_answers(target, _probe_timeout(deadline)):
             return False
-        log = data / "server-spawn.log"
-        log_start = log.stat().st_size if log.exists() else 0
+        if time.monotonic() >= deadline:
+            raise ServerUnavailable(
+                f"another client's server start at {socket} did not finish within {budget} "
+                f"(log: {log})" if waited else
+                f"no server answered at {target} within the startup budget ({budget}); "
+                "none was started")
+        try:
+            log_start = log.stat().st_size
+        except OSError:
+            log_start = 0  # no log yet (or unreadable): its tail is read from the top
         try:
             process, read_end = _spawn(binary, socket, log)
-        except OSError as error:  # an unwritable log, a binary that will not exec, ...
+        except OSError as error:  # a binary that will not exec, no fds left, ...
             raise ServerUnavailable(f"could not start {binary}: {error}") from error
         try:
-            deadline = time.monotonic() + STARTUP_TIMEOUT
-            while time.monotonic() < deadline:
-                if await _probe(target, POLL_INTERVAL):
-                    return True
+            # The socket appears only once the server is up. Polled with the
+            # raw connect (instant), then one handshake within what is left of
+            # the budget; an exit (the liveness pipe) is noticed between polls.
+            while True:
+                if socket_state(socket) in (ACCEPTING, UNKNOWN):
+                    left = _left(deadline)
+                    if left > 0 and await _probe(target, min(left, PROBE_TIMEOUT)):
+                        return True
                 if _pipe_closed(read_end) or process.poll() is not None:
                     raise ServerUnavailable(
                         f"minimal-server exited during startup:\n{_log_tail(log, log_start)}"
                     )
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(min(POLL_INTERVAL, max(_left(deadline), 0.0)))
             raise ServerUnavailable(
-                f"minimal-server did not accept connections within {STARTUP_TIMEOUT:.0f}s "
+                f"minimal-server did not accept connections within {budget} "
                 f"(log: {log}):\n{_log_tail(log, log_start)}"
             )
         finally:
@@ -287,16 +401,19 @@ async def wait_for_next_server(target: str, budget_end: float,
     if socket is None:
         raise ServerUnavailable(f"the server at {target} is shutting down")
     lock = _SpawnLock(socket)
-    while not lock.try_acquire():
+    while not _acquire(lock):
         if time.monotonic() >= budget_end:
             raise ServerUnavailable(f"the server at {target} did not finish shutting down")
-        await asyncio.sleep(POLL_INTERVAL)
+        await asyncio.sleep(min(POLL_INTERVAL, max(_left(budget_end), 0.0)))
     lock.release()
+    # The old listener is judged by the raw connect alone (accepting or not),
+    # as the C++ client does: a handshake that fails for another reason must
+    # not count an old server that still accepts as gone.
     while (reached is not None and socket_file_id(socket) == reached
-           and await _probe(target, POLL_INTERVAL)):
+           and socket_state(socket) == ACCEPTING):
         if time.monotonic() >= budget_end:
             raise ServerUnavailable(f"the server at {target} did not finish shutting down")
-        await asyncio.sleep(POLL_INTERVAL)
+        await asyncio.sleep(min(POLL_INTERVAL, max(_left(budget_end), 0.0)))
 
 
 async def check_server(stub: pb_grpc.SessionServiceStub) -> pb.ServerInfo | None:
