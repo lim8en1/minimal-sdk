@@ -42,8 +42,7 @@ async def main() -> None:
             prompt="You coordinate. Delegate each question to its own subagent with "
                    f"spawn_subagent (agent_preset {reader_name!r}, blocking false), all at "
                    "once, then wait for every answer and combine them into one short report.",
-            tools=["spawn_subagent", "wait_task"],
-            extra={"tool_config": {"subagents": {"allowed": [reader_name]}}})
+            tools=["spawn_subagent", "wait_task"], subagents=[reader_name])
         async with MinimalClient(run) as client:
             async with await client.create_session(agent=orchestrator) as session:
                 await session.query(

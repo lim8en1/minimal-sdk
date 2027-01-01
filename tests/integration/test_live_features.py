@@ -82,7 +82,7 @@ async def test_unit_status_shows_a_child_waiting_on_a_prompt(live, arena, provid
         return PromptDismissed
 
     live.agent = AgentDefinition(prompt="Delegate.", tools=["spawn_subagent"],
-                                 extra={"tool_config": {"subagents": {"allowed": [child_name]}}})
+                                 subagents=[child_name])
     live.can_use_tool = lambda request: PermissionAllow()
     live.on_prompt = on_prompt
 

@@ -110,7 +110,8 @@ async def test_an_explicit_schema_tool_gets_its_dict_whatever_the_order(sdk_tool
 def test_a_string_toolset_name_is_checked():
     with pytest.raises(ValueError, match="toolset"):
         AgentDefinition(prompt="p", toolsets=["bad__name"]).render("n")
-    assert '"sdk": ["calc"]' in AgentDefinition(prompt="p", toolsets=["calc"]).render("n")
+    plugins = AgentDefinition(prompt="p", toolsets=["calc"]).plugin_entries()
+    assert plugins == {"sdk-tools": {"options": {"toolsets": ["calc"]}}}
 
 
 def test_a_null_sdk_tools_slice_is_no_rules():
@@ -119,7 +120,6 @@ def test_a_null_sdk_tools_slice_is_no_rules():
 
 @pytest.mark.parametrize("slice_, ok", [
     ({"toolsets": {"calc": "allow"}, "tools": {"sdk__calc__add": "deny"}}, True),
-    ({"toolsets": {"calc": "ask", "//": "a comment, any value"}}, True),
     ({"toolsets": {"calc": "maybe"}}, False),
     ({"tools": {"sdk__calc__add": "Allow"}}, False),
     ({"tools": {"sdk__calc__add": None}}, False),
@@ -131,6 +131,14 @@ def test_permission_modes_are_the_servers(slice_, ok):
     else:
         with pytest.raises(ValueError, match="mode"):
             agent.render("n")
+
+
+def test_a_comment_key_is_refused_as_the_server_does():
+    # A preset is YAML: its comments are '#', and the server refuses a '//' key
+    # anywhere in the frontmatter.
+    agent = AgentDefinition(prompt="p", plugins=[{"sdk-tools": {"toolsets": {"//": "x"}}}])
+    with pytest.raises(ValueError, match="'//'"):
+        agent.render("n")
 
 
 # --- typed results and query() cleanup ------------------------------------------------------

@@ -43,3 +43,77 @@ def test_presets_are_utf8_escaped_and_guarded(tmp_path):
     path.write_text("")  # damaged (e.g. a crash mid-write elsewhere)
     assert agent.install(tmp_path) == name
     assert path.read_bytes().decode("utf-8") == text
+
+
+# --- the plugins: map (minimal main: one entry per plugin) -------------------------------
+
+
+def test_tools_are_offered_through_the_plugin_that_registers_them():
+    agent = AgentDefinition(prompt="p", tools=["read", "glob", {"write": "deny"}, "wait_task"])
+    assert agent.plugin_entries() == {
+        "tools-fs": {"enabled_tools": ["read", "write"], "permissions": {"write": "deny"}},
+        "tools-search": {"enabled_tools": ["glob"]},
+        "tasks": {"enabled_tools": ["wait_task"]},
+    }
+
+
+def test_a_tool_no_bundled_plugin_registers_names_the_plugins_form():
+    with pytest.raises(ValueError, match="enabled_tools"):
+        AgentDefinition(prompt="p", tools=["frobnicate"]).plugin_entries()
+
+
+def test_a_whole_plugin_wins_over_single_tools_and_slices_merge():
+    agent = AgentDefinition(prompt="p", tools=["read"],
+                            plugins=["tools-fs", {"tools-bash": {"default": "ask"}}])
+    assert agent.plugin_entries() == {
+        "tools-fs": {},
+        "tools-bash": {"permissions": {"default": "ask"}},
+    }
+
+
+def test_the_plugins_map_is_taken_as_written_and_checked():
+    entries = {"tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}},
+               "tool-ask": None}
+    assert AgentDefinition(prompt="p", plugins=entries).plugin_entries() == {
+        "tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}},
+        "tool-ask": {},
+    }
+    with pytest.raises(ValueError, match="unknown field"):
+        AgentDefinition(prompt="p", plugins={"tools-fs": {"tools": ["read"]}}).plugin_entries()
+    with pytest.raises(ValueError, match="'\\*'"):
+        AgentDefinition(prompt="p", plugins={"tools-fs": {"enabled_tools": ["*"]}}
+                        ).plugin_entries()
+
+
+def test_sources_subagents_and_nodes_are_plugin_options():
+    agent = AgentDefinition(prompt="p", toolsets=["calc"], mcp_servers=["github"],
+                            subagents=["explore"], input_schema={"type": "object"})
+    assert agent.plugin_entries() == {
+        "sdk-tools": {"options": {"toolsets": ["calc"]}},
+        "mcp": {"options": {"servers": ["github"]}},
+        "subagents": {"options": {"allowed": ["explore"]}},
+        # An input contract alone offers neither submit_result nor report_failure.
+        "node": {"enabled_tools": [], "options": {"input_schema": {"type": "object"}}},
+    }
+    # An output contract: the node's tools are implied, and the turn must end in one.
+    node = AgentDefinition(prompt="p", output_schema={"type": "object"})
+    assert node.plugin_entries() == {"node": {"options": {"output_schema": {"type": "object"}}}}
+    assert '"tool_choice": "final"' in node.render("n")
+
+
+def test_tool_config_from_1_2_becomes_options():
+    agent = AgentDefinition(prompt="p", tools=["spawn_subagent"],
+                            extra={"tool_config": {"subagents": {"allowed": ["explore"]},
+                                                   "tools-python": {"packages": ["rich"]}}})
+    assert agent.plugin_entries() == {
+        "subagents": {"enabled_tools": ["spawn_subagent"], "options": {"allowed": ["explore"]}},
+        # An entry made for the settings alone offers none of the plugin's tools.
+        "tools-python": {"enabled_tools": [], "options": {"packages": ["rich"]}},
+    }
+    assert '"tool_config"' not in agent.render("n")
+
+
+@pytest.mark.parametrize("key", ["plugins", "tools", "tool_sources", "name", "hidden"])
+def test_extra_may_not_write_what_the_sdk_builds(key):
+    with pytest.raises(ValueError, match="may not set"):
+        AgentDefinition(prompt="p", extra={key: []}).render("n")

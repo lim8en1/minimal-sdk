@@ -35,8 +35,7 @@ async def test_an_owned_subagent_is_attached_and_its_output_delivered(live, aren
         "parent finished",
     ])
     live.agent = AgentDefinition(
-        prompt="Delegate.", tools=["spawn_subagent"],
-        extra={"tool_config": {"subagents": {"allowed": ["explore"]}}})
+        prompt="Delegate.", tools=["spawn_subagent"], subagents=["explore"])
     live.can_use_tool = lambda request: PermissionAllow()
 
     async with MinimalClient(live) as client:

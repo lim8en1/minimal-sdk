@@ -151,9 +151,28 @@ other programs serve a toolset of the same name.
 **Using a toolset from your own preset.** An `AgentDefinition` is written as
 a preset file named after a hash of its content (`sdk-<hash>.md`, hidden) in
 minimal's config dir. If you would rather use a hand-written preset, give it
-`tool_sources: {sdk: [orders]}` and pass `Options(agent="mypreset",
+`plugins: {sdk-tools: {options: {toolsets: [orders]}}}` and pass `Options(agent="mypreset",
 toolsets=[orders])`. TUI sessions can use those tools too, while a program is
 serving them.
+
+**What an AgentDefinition may use.** minimal presets name what they take
+from each plugin in one `plugins:` map (`{enabled_tools, permissions,
+options}` per plugin); an `AgentDefinition` builds it for you. Nothing set
+means no tools:
+
+```python
+AgentDefinition(
+    prompt="...",
+    tools=["read", "grep", {"bash": "ask"}],   # built-ins, through their plugins
+    toolsets=[orders],                          # sdk-tools: {options: {toolsets: [...]}}
+    mcp_servers=["github"],                     # mcp: {options: {servers: [...]}}
+    subagents=["explore"],                      # subagents: {options: {allowed: [...]}}
+    plugins={"tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}}},
+)
+```
+
+`plugins` also takes a list of plugin names (every tool each registers), or
+`{"tools-bash": {...}}` with a plugin's permission slice.
 
 ## Monitoring
 

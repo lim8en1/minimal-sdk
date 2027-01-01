@@ -11,7 +11,7 @@
 The model sees `sdk__calc__add`. Tools run in THIS process: the server
 pushes each call down a subscription, the SDK runs the function, and the
 return value becomes the tool result. A preset opts into a toolset with
-`tool_sources: {sdk: [calc]}` (AgentDefinition writes one for you).
+`plugins: {sdk-tools: {options: {toolsets: [calc]}}}` (AgentDefinition writes it for you).
 """
 
 from __future__ import annotations

@@ -3,6 +3,19 @@
 ## 1.3.0 (unreleased; tracks minimal main)
 
 - The protocol is synced from minimal main (bdbd79bef).
+- **Presets name their plugins in one `plugins:` map** (minimal main removed
+  a preset's `tools:`, `plugins:` list, `tool_config:` and `tool_sources:`).
+  `AgentDefinition` renders the map: `tools` are offered through the plugin
+  that registers each (`TOOL_PLUGINS`), `toolsets`/`mcp_servers` become the
+  `sdk-tools`/`mcp` options, node schemas the `node` options. New:
+  `AgentDefinition.subagents` (the `subagents` plugin's `allowed`), `plugins`
+  also takes the map itself, and `plugin_entries()` returns it.
+  `extra["tool_config"]` still works (each namespace becomes that plugin's
+  options); `extra` may no longer set `tools` or `tool_sources`. A `//` key
+  in a permission slice is refused (the server refuses it anywhere in a
+  preset), and a tool no bundled plugin registers must be named through
+  `plugins={"<plugin>": {"enabled_tools": [...]}}`. Needs a minimal built
+  from main.
 
 ## 1.2.0
 

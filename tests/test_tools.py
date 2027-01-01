@@ -107,8 +107,13 @@ def test_agent_definition_renders_and_installs(tmp_path):
     fields = {json.loads(k): v for k, v in (line.split(": ", 1) for line in front.splitlines())}
     assert json.loads(fields["name"]) == name
     assert json.loads(fields["hidden"]) is True
-    assert json.loads(fields["tools"]) == ["ask_user", {"bash": "ask"}]
-    assert json.loads(fields["tool_sources"]) == {"sdk": ["calc", "other"]}
+    assert "tools" not in fields and "tool_sources" not in fields  # 1.2's keys
+    assert json.loads(fields["plugins"]) == {
+        "tool-ask": {"enabled_tools": ["ask_user"]},
+        "tools-bash": {"enabled_tools": ["bash"], "permissions": {"bash": "ask"}},
+        "tools-fs": {},
+        "sdk-tools": {"options": {"toolsets": ["calc", "other"]}},
+    }
     assert body.strip() == "You add numbers."
     # same definition, same name; a change, a new name
     assert agent.install(tmp_path) == name

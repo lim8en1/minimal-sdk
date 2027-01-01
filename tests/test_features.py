@@ -203,9 +203,11 @@ def test_output_types_build_and_convert():
     text = AgentDefinition(prompt="p", output_schema=schema, input_schema={"type": "object"},
                            extra={"tool_config": {"subagents": {"allowed": ["x"]}}}).render("n")
     front = dict(line.split(": ", 1) for line in text.split("\n---\n")[0].splitlines()[1:])
-    tool_config = json.loads(front['"tool_config"'])
-    assert tool_config["subagents"] == {"allowed": ["x"]}  # merged, not replaced
-    assert tool_config["node"] == {"input_schema": {"type": "object"}, "output_schema": schema}
+    plugins = json.loads(front['"plugins"'])
+    assert '"tool_config"' not in front  # 1.2's spelling becomes the plugins' options
+    assert plugins["subagents"] == {"enabled_tools": [], "options": {"allowed": ["x"]}}
+    assert plugins["node"] == {"options": {"input_schema": {"type": "object"},
+                                           "output_schema": schema}}
     assert json.loads(front['"tool_choice"']) == "final"
 
 
