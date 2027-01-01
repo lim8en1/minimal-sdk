@@ -110,7 +110,10 @@ jobs:
   integration:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    # A cold vcpkg cache rebuilds grpc and friends: hours on a 2-core runner.
+    # Hosted runners allow 360 minutes; Configure stops at 300 so the cache
+    # save below still runs inside the job (a job timeout cancels it).
+    timeout-minutes: 355
     env:
       VCPKG_ROOT: ""
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/minimal/.vcpkg-cache
@@ -165,6 +168,7 @@ jobs:
 
       - name: Configure minimal
         working-directory: minimal
+        timeout-minutes: 300
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           ./configure
