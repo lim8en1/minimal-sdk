@@ -36,7 +36,7 @@ from .tools import SdkTool, ToolCall, ToolHost, ToolResult, Toolset, tool
 from .types import *  # noqa: F403
 from .types import __all__ as _types_all
 
-__version__ = "1.2.0"
+__version__ = "1.3.0.dev0"
 
 __all__ = [
     "MinimalClient", "Session", "SessionInfo", "ServerInfo", "AgentPreset", "ModelInfo",

@@ -332,20 +332,22 @@ class PermissionRequest(_message.Message):
     def __init__(self, request_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., summary: _Optional[str] = ..., grants: _Optional[_Iterable[_Union[GrantOffer, _Mapping]]] = ..., complete: _Optional[bool] = ..., reason: _Optional[str] = ..., preview: _Optional[str] = ..., plugin: _Optional[str] = ...) -> None: ...
 
 class ConfirmationRequest(_message.Message):
-    __slots__ = ("request_id", "kind", "title", "detail", "options", "safe_option")
+    __slots__ = ("request_id", "kind", "title", "detail", "options", "safe_option", "command_request_id")
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     TITLE_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
     OPTIONS_FIELD_NUMBER: _ClassVar[int]
     SAFE_OPTION_FIELD_NUMBER: _ClassVar[int]
+    COMMAND_REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     request_id: str
     kind: str
     title: str
     detail: str
     options: _containers.RepeatedScalarFieldContainer[str]
     safe_option: str
-    def __init__(self, request_id: _Optional[str] = ..., kind: _Optional[str] = ..., title: _Optional[str] = ..., detail: _Optional[str] = ..., options: _Optional[_Iterable[str]] = ..., safe_option: _Optional[str] = ...) -> None: ...
+    command_request_id: str
+    def __init__(self, request_id: _Optional[str] = ..., kind: _Optional[str] = ..., title: _Optional[str] = ..., detail: _Optional[str] = ..., options: _Optional[_Iterable[str]] = ..., safe_option: _Optional[str] = ..., command_request_id: _Optional[str] = ...) -> None: ...
 
 class CommandResult(_message.Message):
     __slots__ = ("request_id", "status", "message", "display", "view_hint", "submitted_turn")
@@ -408,7 +410,7 @@ class ListCommandsResponse(_message.Message):
     def __init__(self, commands: _Optional[_Iterable[_Union[CommandInfo, _Mapping]]] = ...) -> None: ...
 
 class SessionLaunchedEvent(_message.Message):
-    __slots__ = ("session_id", "launched_by_session_id", "root_session_id", "depth", "title", "agent_preset", "owned", "focus")
+    __slots__ = ("session_id", "launched_by_session_id", "root_session_id", "depth", "title", "agent_preset", "owned", "focus", "generation")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     LAUNCHED_BY_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ROOT_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -417,6 +419,7 @@ class SessionLaunchedEvent(_message.Message):
     AGENT_PRESET_FIELD_NUMBER: _ClassVar[int]
     OWNED_FIELD_NUMBER: _ClassVar[int]
     FOCUS_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     launched_by_session_id: str
     root_session_id: str
@@ -425,21 +428,24 @@ class SessionLaunchedEvent(_message.Message):
     agent_preset: str
     owned: bool
     focus: bool
-    def __init__(self, session_id: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., root_session_id: _Optional[str] = ..., depth: _Optional[int] = ..., title: _Optional[str] = ..., agent_preset: _Optional[str] = ..., owned: _Optional[bool] = ..., focus: _Optional[bool] = ...) -> None: ...
+    generation: int
+    def __init__(self, session_id: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., root_session_id: _Optional[str] = ..., depth: _Optional[int] = ..., title: _Optional[str] = ..., agent_preset: _Optional[str] = ..., owned: _Optional[bool] = ..., focus: _Optional[bool] = ..., generation: _Optional[int] = ...) -> None: ...
 
 class SessionLaunchEndedEvent(_message.Message):
-    __slots__ = ("session_id", "launched_by_session_id", "root_session_id", "stop_reason", "session_ended")
+    __slots__ = ("session_id", "launched_by_session_id", "root_session_id", "stop_reason", "session_ended", "generation")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     LAUNCHED_BY_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ROOT_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     STOP_REASON_FIELD_NUMBER: _ClassVar[int]
     SESSION_ENDED_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     launched_by_session_id: str
     root_session_id: str
     stop_reason: _common_pb2.StopReason
     session_ended: bool
-    def __init__(self, session_id: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., root_session_id: _Optional[str] = ..., stop_reason: _Optional[_Union[_common_pb2.StopReason, str]] = ..., session_ended: _Optional[bool] = ...) -> None: ...
+    generation: int
+    def __init__(self, session_id: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., root_session_id: _Optional[str] = ..., stop_reason: _Optional[_Union[_common_pb2.StopReason, str]] = ..., session_ended: _Optional[bool] = ..., generation: _Optional[int] = ...) -> None: ...
 
 class SessionMetadataEvent(_message.Message):
     __slots__ = ("session_id", "name", "agent_preset", "model", "permission_mode", "context_window_tokens", "paused", "retention_class", "retention_source", "retention_seconds", "retention_unknown", "agent_preset_display_name")
@@ -1308,8 +1314,12 @@ class PresenceRequest(_message.Message):
     def __init__(self) -> None: ...
 
 class PresenceEvent(_message.Message):
-    __slots__ = ()
-    def __init__(self) -> None: ...
+    __slots__ = ("model_metadata_fetches", "model_catalog_generation")
+    MODEL_METADATA_FETCHES_FIELD_NUMBER: _ClassVar[int]
+    MODEL_CATALOG_GENERATION_FIELD_NUMBER: _ClassVar[int]
+    model_metadata_fetches: _containers.RepeatedScalarFieldContainer[str]
+    model_catalog_generation: int
+    def __init__(self, model_metadata_fetches: _Optional[_Iterable[str]] = ..., model_catalog_generation: _Optional[int] = ...) -> None: ...
 
 class GetServerInfoRequest(_message.Message):
     __slots__ = ()

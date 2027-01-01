@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (unreleased; tracks minimal main)
+
+- The protocol is synced from minimal main (bdbd79bef).
+
 ## 1.2.0
 
 The SDK's version now follows minimal's: 1.2.0 speaks minimal 1.2.0's protocol

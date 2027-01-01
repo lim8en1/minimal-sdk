@@ -256,8 +256,8 @@ message ClientEvent {
     RewindRequest rewind = 8;
     EndSession end_session = 9;
     // Shift+tab's direct run-mode switch: no command, no confirmation --
-    // the keybinding IS the confirmation. Applied at a turn boundary by the
-    // session worker (SetRunMode is worker-thread-only); a full
+    // the keybinding IS the confirmation. Applied at once on the reader, so
+    // it takes effect at the next gated tool call, mid-turn included; a full
     // SessionMetadataEvent announces the new mode to every subscriber.
     SetRunModeEvent set_run_mode = 10;
     CancelQueuedTurn cancel_queued_turn = 12;
@@ -393,12 +393,18 @@ message ConfirmationRequest {
   string kind = 2;       // "tool_permission" | "command_confirmation"
   string title = 3;
   string detail = 4;
+  // The first option is the affirmative one (proceed, allow): a client
+  // that answers for the user (headless --dangerously-bypass) picks it.
   repeated string options = 5;
   // The option that backs out without doing anything: a client starts its
   // focus there and lets Escape pick it. One of `options` verbatim, or empty
   // when every option acts (no single safe answer; Escape then answers
   // nothing). Set by the asker, never inferred from an option's wording.
   string safe_option = 6;
+  // The CommandInvocation.request_id of the command that asks: a client
+  // answers only its own command's question (a headless run must not answer
+  // a question another client's command put). Empty for none.
+  string command_request_id = 7;
 }
 
 enum CommandStatus {
@@ -524,7 +530,9 @@ message ListCommandsResponse {
 // its launcher, that one's owner, up to the unit's root -- so the root's tab
 // knows its whole subtree; a run outside any unit reaches its launcher only.
 // The same launch reaches each of those streams once, so a client attached
-// to several dedupes by the payload's session_id (the run). The envelope's
+// to several dedupes by the payload's session_id (the run) and `generation`
+// (the launch): the streams are independent, and one may deliver a launch's
+// start after another delivered its end. The envelope's
 // ServerEvent.session_id names the stream it arrived on (a launcher), as on
 // SessionLaunchEndedEvent.
 //
@@ -548,6 +556,13 @@ message SessionLaunchedEvent {
   string agent_preset = 6;
   bool owned = 7;
   bool focus = 8;
+  // This launch's generation: increasing over the server's launches (a
+  // continue is a new launch; a restarted server starts above the last), and
+  // carried by the SessionLaunchEndedEvent that ends it. A launch is
+  // announced on every owning ancestor's stream: a client hearing it on
+  // several keeps, per session, the highest generation -- an older one, or
+  // the start of a generation it already saw end, is old news.
+  uint64 generation = 9;
 }
 
 // The run a SessionLaunchedEvent announced stopped running for the streams it
@@ -561,6 +576,9 @@ message SessionLaunchEndedEvent {
   string root_session_id = 3;
   StopReason stop_reason = 4;
   bool session_ended = 5;
+  // The generation of the launch it ends (SessionLaunchedEvent.generation).
+  // For one generation a session's end supersedes its task's.
+  uint64 generation = 6;
 }
 
 // Session metadata changed server-side (e.g. a SessionObserver plugin replaced
@@ -1550,9 +1568,12 @@ message ListModelsRequest {
   bool refresh_discovery = 1;
   // An interactive client's start: refresh, in the BACKGROUND, the
   // discover-entries whose listing is older than the server's minimum age
-  // (or missing). The answer does not wait for it; the next listing serves
-  // what it published. A headless client never sets it, so short runs never
-  // pay for -- or rate-limit each other on -- catalog fetches.
+  // (or missing), then ask the metadata catalog about the static models it
+  // has not answered yet. The answer does not wait for it; the next listing
+  // serves what it published, and the Presence stream's
+  // model_catalog_generation moves when that changed the list. A headless
+  // client never sets it, so short runs never pay for -- or rate-limit each
+  // other on -- catalog fetches.
   bool refresh_discovery_in_background = 2;
 }
 
@@ -1730,14 +1751,32 @@ message PluginCallResponse {
 // client, so the process stays for exactly as long as some client is there --
 // a TUI on its empty welcome view included -- and its idle exit
 // (server.idle_grace_ms) can follow the last client out at once, with no
-// heartbeat to wait out. The server answers with one PresenceEvent, which
-// confirms the hold, and sends nothing more; the call ends when the client
-// goes away (its process exit included) or the server shuts down. Refused
-// with UNAVAILABLE, status details "minimal.server.draining", by a server
-// already on its way out: the client then reaches a fresh one.
+// heartbeat to wait out. The server answers with a PresenceEvent at once,
+// which confirms the hold, and with another when it finds the server-wide
+// state it carries changed (it looks every ~100 ms: a fetch shorter than
+// that may never be listed, and two changes between looks arrive as one
+// event of the latest state); the call ends when the client goes away (its process
+// exit included) or the server shuts down. Refused with UNAVAILABLE, status
+// details "minimal.server.draining", by a server already on its way out: the
+// client then reaches a fresh one.
 message PresenceRequest {}
 
-message PresenceEvent {}
+// The server-wide state every client hears about, whole in every event.
+message PresenceEvent {
+  // The model-metadata fetches running now -- a provider's model listing, a
+  // metadata catalog's download, a price list -- by their task names
+  // ("metadata-modelsdev: catalog download"), oldest first. What an
+  // interactive client shows a "fetching model metadata" indicator for;
+  // empty when none runs.
+  repeated string model_metadata_fetches = 1;
+  // The model catalog's generation: it moves whenever a refresh that
+  // completed changed what ListModels answers. A client holding a listing
+  // (an open model picker) lists again when it moves. Only a server's own
+  // values compare: a fresh server starts again from 0. A live session's
+  // limits follow on their own (SessionMetadataEvent), at its next turn
+  // boundary.
+  uint64 model_catalog_generation = 2;
+}
 
 // Which build is answering. A client attaching to a server left running from
 // an earlier build would be speaking a protocol neither side was compiled
