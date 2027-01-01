@@ -213,8 +213,9 @@ async def test_tool_host_binds_subagent_children(fake, options):
         await session.query("go")
         [_ async for _ in session.receive_response()]
         await session.close("detach")
-    binds = {sid for _, sid in fake.service.sdk_tools.binds}
-    assert binds == {"s1", "kid"}
+    # Both bound by this client's token: a child bound with a stale or empty
+    # token would route its calls nowhere.
+    assert set(fake.service.sdk_tools.binds) == {("tok1", "s1"), ("tok1", "kid")}
 
 
 async def test_tool_host_reconnects_and_rebinds(fake, options):

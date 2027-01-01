@@ -1,7 +1,8 @@
-"""Session and turn-scoping fixes from the 2026-12-31 repository review.
+"""Sessions under stress: rewinds, gaps, dead writers, shared events,
+interrupted reads, ended streams, and whose prompts and errors are whose.
 
-Each test reproduces one defect: it hung, lost events, or answered the wrong
-prompts before the fix.
+Each test pins a case that once hung, lost events, or answered the wrong
+prompts.
 """
 
 from __future__ import annotations
@@ -46,9 +47,7 @@ def background(tool_use_id: str, state: int) -> dict:
                                                       state=state)}
 
 
-# --- M4: a rewind clears half-assembled output -----------------------------------------
-
-
+# --- a rewind clears half-assembled output ------------------------------------------------
 def test_a_rewind_drops_the_deltas_before_it():
     assembler = _convert.Assembler("s1")
     se = cpb.StreamEvent
@@ -60,17 +59,17 @@ def test_a_rewind_drops_the_deltas_before_it():
                           assembler, partial=False)
     _convert.server_event(event(stream_event=se(text_delta=cpb.TextDeltaEvent(
         block_index=0, text="before the rewind"))), assembler, partial=False)
-    _convert.server_event(event(session_rewound=pb.SessionRewoundEvent(truncated_to_seq=3)),
-                          assembler, partial=False)
+    rewound = _convert.server_event(
+        event(session_rewound=pb.SessionRewoundEvent(truncated_to_seq=3)), assembler,
+        partial=False)
+    assert not [m for m in rewound if isinstance(m, AssistantMessage)]  # nothing flushed
     out = _convert.server_event(
         event(stream_event=se(message_start=cpb.MessageStartEvent(id="m2"))),
         assembler, partial=False)
     assert not [m for m in out if isinstance(m, AssistantMessage)]  # no phantom message
 
 
-# --- M6: a gap never leaves another client's turn looking like ours --------------------
-
-
+# --- a gap never leaves another client's turn looking like ours ---------------------------
 def test_the_ambient_scope_is_repaired_after_an_overflow():
     ambient = OwnTurnScope("", Role.OWNER)
     ambient.own_done = True
@@ -109,9 +108,7 @@ async def test_after_an_overflow_another_clients_prompt_is_not_answered(fake, op
     assert seen == ["perm-ours"]
 
 
-# --- M19: a writer that dies leaves no caller waiting ----------------------------------
-
-
+# --- a writer that dies leaves no caller waiting ------------------------------------------
 async def test_a_dead_writer_fails_every_pending_write(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
@@ -136,9 +133,7 @@ async def test_a_dead_writer_fails_every_pending_write(fake, options):
         await session.close("detach")
 
 
-# --- M20: a response whose events were read elsewhere ends ----------------------------
-
-
+# --- a response whose events were read elsewhere ends -------------------------------------
 async def test_a_response_already_read_by_receive_messages_ends(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
@@ -181,9 +176,7 @@ async def test_one_session_idle_ends_two_responses(fake, options):
         assert type(items[-1]).__name__ == "SessionIdle"
 
 
-# --- M21: stopping while children's output is yielded loses nothing --------------------
-
-
+# --- stopping while children's output is yielded loses nothing ----------------------------
 async def test_breaking_out_during_child_output_keeps_other_responses(fake, options):
     gate: dict[str, asyncio.Event] = {}
 
@@ -216,19 +209,20 @@ async def test_breaking_out_during_child_output_keeps_other_responses(fake, opti
         await session.query("a")
         await session.query("b")
         first = session.receive_response()
+        broke = False
         async for item in first:
             if item.session_id == "kid":
+                broke = True
                 break  # stop reading A in the middle of its child's output
         await first.aclose()  # as `async with aclosing(...)` would
         second = await asyncio.wait_for(collect(session.receive_response()), WAIT)
         await session.close("detach")
+    assert broke  # it did stop during the child's output
     assert "b's answer" in [i.text for i in second if isinstance(i, AssistantMessage)]
     assert isinstance(second[-1], ResultMessage)
 
 
-# --- M22: a switch never waits on a stream that ended ----------------------------------
-
-
+# --- a switch never waits on a stream that ended ------------------------------------------
 async def test_a_switch_fails_when_the_stream_ends_without_session_ended(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("set_model")
@@ -242,9 +236,7 @@ async def test_a_switch_fails_when_the_stream_ends_without_session_ended(fake, o
         await session.close("detach")
 
 
-# --- M23: a guest's own command gets its prompts answered -------------------------------
-
-
+# --- a guest's own command gets its prompts answered --------------------------------------
 async def test_a_guests_command_answers_its_own_prompts_only(fake, options):
     from .test_v12 import foreign_turn
 
@@ -273,9 +265,7 @@ async def test_a_guests_command_answers_its_own_prompts_only(fake, options):
     assert answered == ["perm-cmd"]
 
 
-# --- M24, m32: errors stay with their own turn ------------------------------------------
-
-
+# --- errors stay with their own turn ------------------------------------------------------
 async def test_a_refusals_error_never_lands_on_a_later_result(fake, options):
     async def script(stream: FakeStream) -> None:
         stream.auto_turn = False
@@ -328,9 +318,7 @@ async def test_a_turns_errors_are_its_own_and_a_childs_are_the_childs(fake, opti
     assert results["kid"].errors == ["kid broke"]
 
 
-# --- M25: a prompt answer is abandoned when its stream ends -----------------------------
-
-
+# --- a prompt answer is abandoned when its stream ends ------------------------------------
 async def test_an_answer_in_flight_is_abandoned_when_the_stream_ends(fake, options):
     asked = asyncio.Event()
     abandoned = asyncio.Event()
@@ -359,9 +347,7 @@ async def test_an_answer_in_flight_is_abandoned_when_the_stream_ends(fake, optio
         await session.close("detach")
 
 
-# --- m33: any failure attaching a child cleans up --------------------------------------
-
-
+# --- any failure attaching a child cleans up ----------------------------------------------
 async def test_a_child_that_fails_to_attach_is_not_left_half_registered(fake, options,
                                                                          monkeypatch):
     original = session_module._Stream.open

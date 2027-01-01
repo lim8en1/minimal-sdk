@@ -7,17 +7,23 @@ import pytest
 
 from minimal_sdk import (
     AssistantMessage,
+    BackgroundTask,
     CommandResult,
+    ConfirmationRequest,
+    ErrorEvent,
+    EventsLost,
     MinimalClient,
     PermissionAllow,
     PermissionDeny,
     PromptAnswer,
     ResultMessage,
+    SessionEnded,
     SessionEndedEvent,
     SessionIdle,
     SessionLaunched,
     StreamEvent,
     TextBlock,
+    Toolset,
     ToolUseBlock,
     query,
 )
@@ -98,6 +104,7 @@ def _permission_script(grants=("bash:/usr/bin/make",)):
             request_id="p1", tool_name="bash", summary="$ make",
             grants=[pb.GrantOffer(key=k, label=k) for k in grants], complete=True))
         response = await stream.recv_kind("permission_response")
+        assert response.permission_response.request_id == "p1"  # answers the one asked
         responses.append(response.permission_response)
         await stream.send(**turn_completed())
         await stream.drain()
@@ -182,6 +189,7 @@ async def test_plugin_prompt_default_unavailable_and_answered(fake, options):
         await collect(session.receive_response())
         await session.close("detach")
 
+    assert [r.request_id for r in responses] == ["q", "q"]
     assert responses[0].outcome == pb.PROMPT_OUTCOME_UNAVAILABLE
     assert responses[1].outcome == pb.PROMPT_OUTCOME_ANSWERED
     assert json.loads(responses[1].answer_json) == {"choice": "blue"}
@@ -189,35 +197,46 @@ async def test_plugin_prompt_default_unavailable_and_answered(fake, options):
 
 
 async def test_prompt_resolved_elsewhere_cancels_callback(fake, options):
-    gate = asyncio.Event()
-    cancelled = []
-    answered = []
+    started = asyncio.Event()
+    cancelled: list[str] = []
+    answered: list = []
 
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
         await stream.send(permission_request=pb.PermissionRequest(request_id="p1",
                                                                   tool_name="bash"))
-        await asyncio.sleep(0.2)
+        await stream.recv_kind("set_paused")  # the test's signal: the callback is running
         await stream.send(prompt_resolved=pb.PromptResolvedEvent(request_id="p1"))
         await stream.send(**turn_completed())
         while (event := await stream.recv()) is not None:
             if event.WhichOneof("payload") == "permission_response":
                 answered.append(event)
 
-    fake.service.scripts["s1"] = script
-
     async def slow(request):
+        started.set()
         try:
-            await gate.wait()
+            await asyncio.sleep(30)
         except asyncio.CancelledError:
             cancelled.append(request.request_id)
             raise
         return PermissionAllow()
 
+    fake.service.scripts["s1"] = script
     options.can_use_tool = slow
-    await collect(query("x", options))
-    await asyncio.sleep(0.1)
-    assert cancelled == ["p1"]
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("x")
+        await asyncio.wait_for(started.wait(), 5)
+        await session.set_paused(True)
+        await collect(session.receive_response())
+        for _ in range(100):
+            if cancelled:
+                break
+            await asyncio.sleep(0.01)
+        # Cancelled by prompt_resolved while the session is still open -- not
+        # by closing it, which cancels every pending answer anyway.
+        assert cancelled == ["p1"]
+        await session.close("detach")
     assert answered == []
 
 
@@ -398,3 +417,306 @@ async def test_plugin_call_missing_plugin(fake, options):
             await client.plugin_call("sdk-tools", "hello")
         fake.service.plugin_handler = lambda req: json.dumps({"protocol": 1})
         assert await client.plugin_call("sdk-tools", "hello") == {"protocol": 1}
+
+
+# --- the stream ---------------------------------------------------------------------------
+async def run_turn(options, script, prompt="go"):
+    """One turn against `script` (as session s1); returns the response's items."""
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query(prompt)
+        items = await collect(session.receive_response())
+        await session.close("detach")
+    return items
+
+
+async def test_an_unknown_enum_value_does_not_end_the_stream(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(background_task=pb.BackgroundTaskEvent(tool_use_id="t", state=99))
+        await stream.send_all(text_reply("still here"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("x")
+        items = []
+        # Every item, not just the response: the task event names no task of
+        # this turn's, and a conversion failure would surface only as an
+        # (ownerless) SDK ErrorEvent that receive_response never shows.
+        async for item in session.receive_messages():
+            items.append(item)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
+    tasks = [i for i in items if isinstance(i, BackgroundTask)]
+    assert [(t.tool_use_id, t.state) for t in tasks] == [("t", "unspecified")]
+    assert not [i for i in items if isinstance(i, ErrorEvent) and i.category == "sdk"]
+    assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["still here"]
+
+
+async def test_writing_to_an_ended_session_raises_session_ended(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(session_ended=pb.SessionEndedEvent())
+
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("x")
+        await collect(session.receive_response())
+        for _ in range(100):
+            if session.ended:
+                break
+            await asyncio.sleep(0.01)
+        with pytest.raises(SessionEnded):
+            await session.query("again")
+        await session.close()  # and closing it is quiet
+
+
+async def test_cancelling_a_write_does_not_cancel_the_stream(fake, options):
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        for _ in range(20):
+            task = asyncio.create_task(session.query("abandoned"))
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not session.ended
+        await session.query("kept")
+        texts = []
+        async for item in session.receive_messages():
+            if isinstance(item, AssistantMessage):
+                texts.append(item.text)
+                if item.text == "echo: kept":
+                    break
+        assert not session.ended
+        await session.close()
+
+
+async def test_a_stream_hole_discards_the_half_message(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        se = cpb.StreamEvent
+        await stream.send(stream_event=se(message_start=cpb.MessageStartEvent()))
+        await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="before the ")))
+        await stream.send(resync_required=pb.ResyncRequiredEvent(reason="overflow"))
+        await stream.send_all(text_reply("after"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        with pytest.raises(EventsLost):  # the gap may hold this turn's edges
+            [_ async for _ in session.receive_response()]
+        texts = []
+        async for item in session.receive_messages():  # what the stream carried
+            if isinstance(item, AssistantMessage):
+                texts.append(item.text)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
+    assert texts == ["after"]  # "before the " was never stitched onto it
+
+
+async def test_command_arguments_keep_their_quoting(fake, options):
+    raw: list[str] = []
+
+    async def script(stream: FakeStream) -> None:
+        event = await stream.recv_kind("command")
+        raw.append(event.command.args.raw)
+        await stream.send(command_result=pb.CommandResult(request_id=event.command.request_id,
+                                                          status=pb.COMMAND_STATUS_OK))
+        await stream.drain()
+
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.command("rename", "my new name", "x")
+        await collect(session.receive_response())
+        await session.close("detach")
+    assert raw == ["'my new name' x"]
+
+
+# --- children -----------------------------------------------------------------------------
+async def test_a_childs_binding_failure_is_reported_not_fatal(fake, options):
+    fake.service.sdk_tools.enabled = True
+    fake.service.sdk_tools.fail_bind = lambda session_id: session_id == "kid"
+    options.toolsets = [Toolset("calc", [])]
+
+    async def parent(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(**launched("kid"))
+        await asyncio.sleep(0.2)
+        await stream.send_all(text_reply("parent finished"))
+        await stream.send(**turn_completed())
+        await stream.send(session_idle=pb.SessionIdleEvent())
+        await stream.drain()
+
+    async def child(stream: FakeStream) -> None:
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = parent
+    fake.service.scripts["kid"] = child
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        items = await collect(session.receive_response())
+        await session.close("detach")
+    errors = [i.message for i in items if isinstance(i, ErrorEvent)]
+    assert any("kid" in e for e in errors)
+    assert "parent finished" in [i.text for i in items if isinstance(i, AssistantMessage)]
+
+
+async def test_prompt_ids_are_per_session_so_a_childs_resolve_spares_the_parent(fake, options):
+    """The server numbers prompts per session: parent and child both send perm-1."""
+    parent_answer: list = []
+
+    async def parent(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(**launched("kid"))
+        await stream.send(permission_request=pb.PermissionRequest(request_id="perm-1",
+                                                                  tool_name="parent_tool"))
+        parent_answer.append((await stream.recv_kind("permission_response"))
+                             .permission_response)
+        await stream.send(**turn_completed())
+        await stream.send(session_idle=pb.SessionIdleEvent())
+        await stream.drain()
+
+    async def child(stream: FakeStream) -> None:
+        await stream.send(permission_request=pb.PermissionRequest(request_id="perm-1",
+                                                                  tool_name="child_tool"))
+        await asyncio.sleep(0.1)
+        # another client answered the CHILD's perm-1
+        await stream.send(prompt_resolved=pb.PromptResolvedEvent(request_id="perm-1"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    async def can_use_tool(request):
+        await asyncio.sleep(0.4 if request.tool_name == "parent_tool" else 30)
+        return PermissionAllow()
+
+    fake.service.scripts["s1"] = parent
+    fake.service.scripts["kid"] = child
+    options.can_use_tool = can_use_tool
+    await run_turn(options, parent)
+    assert parent_answer and parent_answer[0].decision == pb.PERMISSION_DECISION_ALLOW
+
+
+async def test_subagent_output_is_delivered_before_the_parents_idle(fake, options):
+    async def parent(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(**launched("kid"))
+        await stream.send(**turn_completed())
+        await stream.send(session_idle=pb.SessionIdleEvent())  # before the child's output lands
+        await stream.drain()
+
+    async def child(stream: FakeStream) -> None:
+        await asyncio.sleep(0.3)
+        await stream.send_all(text_reply("late child output"))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = parent
+    fake.service.scripts["kid"] = child
+    items = await run_turn(options, parent)
+    kinds = [(type(i).__name__, i.session_id) for i in items]
+    child_msg = kinds.index(("AssistantMessage", "kid"))
+    assert kinds.index(("SessionLaunched", "s1")) < child_msg  # announced before its output
+    assert child_msg < len(kinds) - 1 and kinds[-1] == ("SessionIdle", "s1")
+
+
+# --- callbacks and controls ---------------------------------------------------------------
+async def test_unusable_callback_results_still_answer_the_server(fake, options):
+    answers: list = []
+
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(plugin_prompt=pb.PluginPromptRequest(request_id="q1", kind="ask",
+                                                                payload_json="{}"))
+        answers.append((await stream.recv_kind("plugin_prompt_response")).plugin_prompt_response)
+        await stream.send(permission_request=pb.PermissionRequest(
+            request_id="p1", tool_name="bash",
+            grants=[pb.GrantOffer(key="k", label="k")]))
+        answers.append((await stream.recv_kind("permission_response")).permission_response)
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = script
+    options.on_prompt = lambda prompt: PromptAnswer({1, 2})  # a set: not JSON
+    options.can_use_tool = lambda request: PermissionAllow(granted_keys=None)  # type: ignore[arg-type]
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("x")
+        await collect(session.receive_response())
+        await session.close("detach")
+    assert answers[0].outcome == pb.PROMPT_OUTCOME_UNAVAILABLE
+    assert answers[1].decision == pb.PERMISSION_DECISION_ALLOW
+    assert list(answers[1].granted_keys) == []
+
+
+@pytest.mark.parametrize("answer, expected", [
+    (lambda request: "yes", "yes"),          # a listed option
+    (lambda request: "maybe", ""),           # not an option: declined
+    (None, ""),                              # no callback: declined
+    (lambda request: 1 / 0, ""),             # the callback raises: declined, still answered
+])
+async def test_confirmation_answers(fake, options, answer, expected):
+    seen: list[ConfirmationRequest] = []
+    chosen: list[str] = []
+
+    async def script(stream: FakeStream) -> None:
+        event = await stream.recv_kind("command")
+        await stream.send(confirmation_request=pb.ConfirmationRequest(
+            request_id="confirm-1", kind="command_confirmation", title="Really?",
+            options=["yes", "no"]))
+        chosen.append((await stream.recv_kind("confirmation_response"))
+                      .confirmation_response.chosen_option)
+        await stream.send(command_result=pb.CommandResult(request_id=event.command.request_id,
+                                                          status=pb.COMMAND_STATUS_OK))
+        await stream.drain()
+
+    def callback(request):
+        seen.append(request)
+        return answer(request)
+
+    fake.service.scripts["s1"] = script
+    options.on_confirmation = callback if answer else None
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.command("clear")
+        await collect(session.receive_response())
+        await session.close("detach")
+    assert chosen == [expected]
+    if answer:
+        assert seen[0].title == "Really?" and seen[0].options == ["yes", "no"]
+
+
+async def test_session_controls_send_the_right_events(fake, options):
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.interrupt(include_queued=True)  # nothing of ours outstanding: a no-op
+        await session.cancel_queued(7)
+        await session.set_paused(True)
+        await session.set_permission_mode("bypass")
+        await session.background_tools()
+        await session.rewind(3)
+        await session.rewind_step()
+        await session.redo()
+        await session.close("detach")
+    sent = [e for e in fake.service.client_events if e.session_id == "s1"]
+    kinds = [e.WhichOneof("payload") for e in sent]
+    assert kinds == ["attach", "cancel_queued_turn", "set_paused", "set_run_mode",
+                     "background_tools", "rewind", "rewind", "rewind", "end_session"]
+    assert sent[0].attach.mode == pb.Attach.DRIVER
+    assert sent[1].cancel_queued_turn.turn_id == 7
+    assert sent[2].set_paused.paused
+    assert sent[3].set_run_mode.run_mode == pb.PERMISSION_RUN_MODE_BYPASS
+    rewinds = [e.rewind for e in sent if e.WhichOneof("payload") == "rewind"]
+    assert [r.WhichOneof("action") for r in rewinds] == ["target_seq", "step", "redo"]
+    assert rewinds[0].target_seq == 3

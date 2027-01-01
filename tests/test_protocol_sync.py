@@ -10,10 +10,18 @@ import pytest
 
 from minimal_sdk import (
     AssistantMessage,
+    CommandResult,
+    Compaction,
     MinimalClient,
     Notice,
+    PermissionMode,
     ResultMessage,
     ResyncRequired,
+    SessionMetadata,
+    ThinkingBlock,
+    ToolExecution,
+    ToolResultBlock,
+    query_sync,
 )
 from minimal_sdk._proto.minimal.v1 import common_pb2 as cpb
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
@@ -134,3 +142,65 @@ async def test_run_limits_are_validated_before_sending(fake, options):
         with pytest.raises(TypeError, match="plugin_options"):
             await client.create_session(options)
     assert fake.service.create_requests == []
+
+
+# --- fields passed through ----------------------------------------------------------------
+async def test_event_fields_are_passed_through(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(tool_execution=cpb.ToolExecutionEvent(
+            tool_use_id="t", tool_name="script", started=True, started_at_unix_ms=42,
+            command_request_id="sdk-1"))
+        await stream.send(command_result=pb.CommandResult(
+            request_id="sdk-1", status=pb.COMMAND_STATUS_OK,
+            display=pb.COMMAND_DISPLAY_VIEW, view_hint="cost"))
+        await stream.send(compaction=pb.CompactionEvent(at_seq=7, boundary_seq=5, summary="s",
+                                                        trigger="auto", created_at_unix_ms=9))
+        await stream.send(**turn_completed())
+        await stream.drain()
+
+    fake.service.scripts["s1"] = script
+    async with MinimalClient(options) as client:
+        session = await client.create_session()
+        await session.query("go")
+        items = []
+        async for item in session.receive_messages():
+            items.append(item)
+            if isinstance(item, ResultMessage):
+                break
+        await session.close("detach")
+    execution = next(i for i in items if isinstance(i, ToolExecution))
+    assert (execution.command_request_id, execution.started_at_unix_ms) == ("sdk-1", 42)
+    result = next(i for i in items if isinstance(i, CommandResult))
+    assert (result.display, result.view_hint) == ("view", "cost")
+    compaction = next(i for i in items if isinstance(i, Compaction))
+    assert (compaction.at_seq, compaction.boundary_seq, compaction.created_at_unix_ms) == (7, 5, 9)
+
+
+async def test_stored_blocks_and_commands_keep_their_fields(fake, options):
+    fake.service.stored["s9"] = [pb.StoredMessage(seq=0, message=cpb.Message(
+        role=cpb.ROLE_USER, content=[
+            cpb.ContentBlock(tool_result=cpb.ToolResultBlock(
+                tool_use_id="t", display_json='{"kind": "table"}')),
+            cpb.ContentBlock(thinking=cpb.ThinkingBlock(redacted=True))]))]
+    async with MinimalClient(options) as client:
+        page = await client.get_messages("s9")
+        commands = await client.list_commands()
+    result, thinking = page.messages[0].message.content
+    assert isinstance(result, ToolResultBlock) and result.display == {"kind": "table"}
+    assert isinstance(thinking, ThinkingBlock) and thinking.redacted
+    assert commands[0].sensitive_args
+
+
+# --- permission mode spelling -------------------------------------------------------------
+def test_permission_mode_matches_the_servers_spelling():
+    assert PermissionMode("allow_only") is PermissionMode.ALLOW_ONLY
+    assert PermissionMode("allow-only") is PermissionMode.ALLOW_ONLY
+    reported = SessionMetadata("s", permission_mode="allow-only")  # as the server sends it
+    assert reported.permission_mode == PermissionMode.ALLOW_ONLY
+
+
+def test_permission_mode_is_sent_for_either_spelling(fake, options):
+    options.permission_mode = "allow_only"
+    list(query_sync("hi", options))
+    assert fake.service.create_requests[-1].run_mode == pb.PERMISSION_RUN_MODE_ALLOW_ONLY

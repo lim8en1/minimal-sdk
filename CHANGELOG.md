@@ -13,7 +13,8 @@ longer supported.
   hands over to the next one. A server without `Presence` raises
   `VersionMismatch`.
 - **Shared sessions:** every `query()`/`command()` carries a unique request
-  id and asks for a turn of its own (`own_turn`). `receive_response()`
+  id; `query()` also asks for a turn of its own (`own_turn`), and a command
+  is followed by its request id. `receive_response()`
   follows this client's turn only (a port of the C++ client's
   `OwnTurnScope`), answers only this client's prompts, and raises
   `TurnRefused`, `TurnWithdrawn` or `EventsLost` when the turn can't end
@@ -23,7 +24,8 @@ longer supported.
 - **Protocol changes:** `ThinkingBlock.redacted` (signature/data are gone),
   `ErrorEvent.plugin/code/request_id`, `ResultMessage.stop_plugin/stop_code`,
   `ResyncRequired` snapshot and turn fields, `ConfirmationRequest.safe_option`
-  (the default answer now), `SessionMetadata` retention fields,
+  (the back-out option; the SDK answers with it when no `on_confirmation` is
+  set), `SessionMetadata` retention fields,
   `StoredMessage.sent_by_session_id`, `MessagePage.pruned`,
   `Compaction.reported_tokens_before`, `CommandInfo.runs_beside_turn`
   (was `read_only`). `SessionInfo` gains the unit (`launched_by_session_id`,
@@ -48,7 +50,7 @@ longer supported.
   `running()`).
 - **Run groups and budgets:** `client.groups.create/get/list/update/delete`,
   `Options.group`; `Options.budget_usd` (per run) and a group's `budget_usd`
-  (cost-tracker); `ResultMessage.stop` (`Stop(plugin, code)` with
+  (cost-tracker's `max_usd` / `group_max_usd`); `ResultMessage.stop` (`Stop(plugin, code)` with
   `budget_exceeded` / `looping`); `client.costs.totals()` / `subscribe()`.
 - **Typed results:** `query(..., output_type=T)` and `query_result()` run the
   agent as a node with an output schema built from a dataclass or TypedDict
