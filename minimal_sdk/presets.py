@@ -56,7 +56,14 @@ class AgentDefinition:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def toolset_names(self) -> list[str]:
-        return [ts.name if isinstance(ts, Toolset) else ts for ts in self.toolsets]
+        names = []
+        for ts in self.toolsets:
+            if isinstance(ts, Toolset):
+                names.append(ts.name)  # checked when the Toolset was built
+            else:
+                _check_name("toolset", ts)  # a name the server would refuse
+                names.append(ts)
+        return names
 
     def render(self, name: str) -> str:
         """The preset file's text, named `name` (which must equal the file stem)."""
@@ -130,6 +137,10 @@ class AgentDefinition:
         return name
 
 
+# The permission modes the server accepts in a rule (minimal's mode names).
+PERMISSION_MODES = ("allow", "ask", "deny")
+
+
 def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
     """An sdk-tools permission key that matches nothing fails the session on
     the server (minimal 1.2): refuse it here, with the server's rules --
@@ -139,6 +150,8 @@ def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
         if not isinstance(entry, dict) or "sdk-tools" not in entry:
             continue
         slice_ = entry["sdk-tools"]
+        if slice_ is None:
+            continue  # the server reads a null slice as no rules
         if not isinstance(slice_, dict):
             raise ValueError("plugins: sdk-tools takes {toolsets: {...}, tools: {...}}")
         for key in slice_:
@@ -149,6 +162,11 @@ def _check_sdk_tools_slices(plugins: list[str | dict[str, Any]]) -> None:
             if rules is not None and not isinstance(rules, dict):
                 raise ValueError(f"plugins: sdk-tools {kind} takes a map of "
                                  f"{{name: mode}}, got {type(rules).__name__}")
+        for kind in ("toolsets", "tools"):
+            for name, mode in (slice_.get(kind) or {}).items():
+                if not str(name).startswith("//") and mode not in PERMISSION_MODES:
+                    raise ValueError(f"plugins: sdk-tools {kind} {name!r}: mode {mode!r} is not "
+                                     f"one of {', '.join(PERMISSION_MODES)}")
         for name in slice_.get("toolsets") or {}:
             if not str(name).startswith("//"):
                 _check_name("toolset", str(name))

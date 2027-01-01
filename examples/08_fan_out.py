@@ -10,6 +10,7 @@ and one status, and watch_status() shows every member's state as it moves.
 from __future__ import annotations
 
 import asyncio
+import sys
 
 from _common import Sandbox, expect, options, parse_args
 
@@ -56,9 +57,9 @@ async def main() -> None:
             run_options = options(args, project, group=group.group_id, budget_usd=0.25)
             seen: set[str] = set()
             watcher = asyncio.create_task(watch(client, group.group_id, seen))
+            runs = [asyncio.create_task(one_run(client, run_options, q)) for q in questions]
             try:
-                results = await asyncio.gather(*(one_run(client, run_options, q)
-                                                 for q in questions))
+                results = await asyncio.gather(*runs)
                 await asyncio.sleep(0.5)  # the last status deltas
                 for question, result in zip(questions, results, strict=True):
                     outcome = result.stop_reason if result else "no result"
@@ -75,12 +76,19 @@ async def main() -> None:
                 print(f"group status: {final.status}, members: {final.member_count}")
                 group_status = final.status
             finally:
-                # Whatever happened above: stop watching, and (unless --keep)
-                # remove the group -- its sandbox is about to be deleted.
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
+                # Whatever happened above: end every run (one failing leaves
+                # its siblings live, and the server refuses to delete a group
+                # with live members), stop watching, and -- unless --keep --
+                # remove the group, whose sandbox is about to be deleted.
+                for task in (*runs, watcher):
+                    task.cancel()  # a finished one is left as it is
+                await asyncio.gather(*runs, watcher, return_exceptions=True)
                 if not args.keep:
-                    await client.groups.delete(group.group_id)
+                    try:
+                        await client.groups.delete(group.group_id)
+                    except Exception as error:  # never hide what failed above
+                        print(f"warning: group {group.group_id} not deleted: {error}",
+                              file=sys.stderr)
         expect(all(r is not None and r.stop_reason == "end_turn" for r in results),
                "every run finished")
         expect("running" in seen, "the status view saw members running")

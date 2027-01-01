@@ -200,6 +200,9 @@ class FakeService(pb_grpc.SessionServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "no such subscription")
         if tools.refuse_serve:
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, tools.refuse_serve)
+        if tools.fail_serves > 0:
+            tools.fail_serves -= 1
+            await context.abort(grpc.StatusCode.UNAVAILABLE, "scripted: server restarting")
         if tools.lose_race:
             # The 1.2 plugin's lost race: `ready`, then a clean end of the
             # stream; every later serve is refused.
@@ -319,11 +322,13 @@ class FakeSdkTools:
         self.refuse_serve: str | None = None
         self.lose_race: str | None = None  # the refusal text, when set
         self.ready_protocol = 1
+        self.hello_protocol = 1
+        self.fail_serves = 0  # the next N serves fail with UNAVAILABLE
 
     async def call(self, request: pb.PluginCallRequest, context: Any) -> str:
         payload = json.loads(request.json_payload or "{}")
         if request.method == "hello":
-            return json.dumps({"plugin": "sdk-tools", "protocol": 1})
+            return json.dumps({"plugin": "sdk-tools", "protocol": self.hello_protocol})
         if request.method == "result":
             self.results[payload["call_id"]] = payload
             if self.result_event is not None:

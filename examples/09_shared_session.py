@@ -21,6 +21,9 @@ async def ask(session, prompt: str) -> str:
                     if isinstance(m, AssistantMessage)])
 
 
+WATCH_TIMEOUT = 30.0
+
+
 async def main() -> None:
     args = parse_args(__doc__)
     with Sandbox() as project:
@@ -36,12 +39,22 @@ async def main() -> None:
                 ask(session_b, "Reply with exactly the word: banana"))
             print(f"alice got: {answers[0]!r}\nbob got:   {answers[1]!r}")
 
-            turns = 0
-            async for message in watched.receive_messages():
-                if isinstance(message, ResultMessage):
-                    turns += 1
-                    if turns == 2:
-                        break
+            # Both turns are over, so the watcher only has to catch up: a
+            # bound, so a missed turn fails the check instead of hanging.
+            results: list[ResultMessage] = []
+
+            async def both_turns() -> None:
+                async for message in watched.receive_messages():
+                    if isinstance(message, ResultMessage):
+                        results.append(message)
+                        if len(results) == 2:
+                            return
+
+            try:
+                await asyncio.wait_for(both_turns(), WATCH_TIMEOUT)
+            except asyncio.TimeoutError:
+                pass  # checked below
+            turns = len(results)
             await watched.close()
             await session_b.close("detach")
             await session_a.close()

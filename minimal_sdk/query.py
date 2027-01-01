@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import logging
 import types
 import typing
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
 from . import types as t
@@ -13,6 +15,8 @@ from .client import MinimalClient
 from .errors import RunFailed
 from .presets import AgentDefinition
 from .tools import _is_typeddict, _type_schema
+
+log = logging.getLogger("minimal_sdk")
 
 
 async def query(prompt: str, options: t.Options | None = None, *,
@@ -47,32 +51,51 @@ async def query(prompt: str, options: t.Options | None = None, *,
         finished = False
         try:
             await session.query(prompt)
-            async for message in session.receive_response():
-                if (output_type is not None and isinstance(message, t.ResultMessage)
-                        and message.session_id == session.session_id):
-                    # The turn is over either way: a failure below detaches
-                    # the session (kept, resumable) instead of terminating it.
-                    if message.failure is not None:
-                        finished = True
-                        raise RunFailed(message.failure)
-                    if message.result is not None:
-                        try:
-                            message.output = build_output(output_type, message.result)
-                        except (TypeError, ValueError) as error:
+            # Closed with the generator: an early exit (or RunFailed) ends
+            # the response's iteration now, before the session closes.
+            response = typing.cast(AsyncGenerator[t.Message, None], session.receive_response())
+            async with contextlib.aclosing(response) as stream:
+                async for message in stream:
+                    if (output_type is not None and isinstance(message, t.ResultMessage)
+                            and message.session_id == session.session_id):
+                        # The turn is over either way: a failure below detaches
+                        # the session (kept, resumable) instead of terminating it.
+                        if message.failure is not None:
                             finished = True
-                            raise RunFailed(
-                                f"the run's result does not fit {_type_name(output_type)}: "
-                                f"{error}") from error
-                yield message
+                            raise RunFailed(message.failure)
+                        if message.result is not None:
+                            try:
+                                message.output = build_output(output_type, message.result)
+                            except (TypeError, ValueError) as error:
+                                finished = True
+                                raise RunFailed(
+                                    f"the run's result does not fit {_type_name(output_type)}: "
+                                    f"{error}") from error
+                    yield message
             finished = True
-        finally:
-            if finished or session.ended:
-                await session.close("detach")
-            else:
-                try:
-                    await session.interrupt(include_queued=True)
-                finally:
-                    await session.close("terminate")
+        except BaseException:
+            # Something is propagating (RunFailed, the caller's exit,
+            # cancellation): a cleanup failure is logged, never raised over it.
+            await _end(session, finished, quiet=True)
+            raise
+        await _end(session, finished, quiet=False)
+
+
+async def _end(session: Any, finished: bool, *, quiet: bool) -> None:
+    """Detach a finished run (stored, resumable); cancel and terminate an
+    abandoned one."""
+    try:
+        if finished or session.ended:
+            await session.close("detach")
+        else:
+            try:
+                await session.interrupt(include_queued=True)
+            finally:
+                await session.close("terminate")
+    except Exception as error:  # noqa: BLE001 -- only when something else propagates
+        if not quiet:
+            raise
+        log.warning("minimal_sdk: cleaning up after query() failed: %s", error)
 
 
 async def query_result(prompt: str, output_type: Any,
@@ -141,6 +164,11 @@ def _build_field(hint: Any, value: Any) -> Any:
         return build_output(hint, value)
     if origin in (list, tuple, set) and isinstance(value, list):
         args = typing.get_args(hint)
+        if origin is tuple and args and not (len(args) == 2 and args[1] is Ellipsis):
+            # A fixed-length tuple: each position has its own type.
+            if len(args) != len(value):
+                raise TypeError(f"expected {len(args)} items for {hint!r}, got {len(value)}")
+            return tuple(_build_field(a, v) for a, v in zip(args, value, strict=True))
         item = args[0] if args else Any
         return origin(_build_field(item, v) for v in value)
     if origin in (typing.Union, types.UnionType):

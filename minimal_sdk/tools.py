@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
-from .errors import MinimalError, PluginRefused
+from .errors import MinimalError, PluginRefused, VersionMismatch
 
 if TYPE_CHECKING:
     from .client import MinimalClient
@@ -90,6 +90,9 @@ class SdkTool:
     # True: handler(args_dict); False: handler(**args)
     takes_dict: bool = False
     context_param: str | None = None
+    # With takes_dict: the parameter the dict is passed to (by keyword, so a
+    # ToolCall parameter may come first); None passes it positionally.
+    dict_param: str | None = None
 
     def wire(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description,
@@ -113,16 +116,35 @@ def tool(
         hints = typing.get_type_hints(func, include_extras=True)
         context_param = next((p for p, h in hints.items() if h is ToolCall and p != "return"),
                              None)
+        dict_param = None
         if input_schema is not None:
             schema, takes_dict = dict(input_schema), True
             schema.setdefault("type", "object")
+            dict_param = _dict_param(func, context_param)
         else:
             schema, takes_dict = schema_from_signature(func, hints, skip=context_param), False
         doc = inspect.getdoc(func) or ""
         return SdkTool(name or func.__name__, description or doc, schema, func, takes_dict,
-                       context_param)
+                       context_param, dict_param)
 
     return wrap(fn) if fn is not None else wrap
+
+
+def _dict_param(func: Callable[..., Any], context_param: str | None) -> str | None:
+    """The parameter an explicit-schema tool's arguments dict goes to: the
+    first one that is not the ToolCall. None (positional) when it is
+    positional-only, or the signature can't say."""
+    try:
+        parameters = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    for parameter in parameters:
+        if parameter.name == context_param:
+            continue
+        if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
+            return parameter.name
+        return None  # positional-only or *args: pass it positionally
+    return None
 
 
 @dataclass
@@ -344,6 +366,9 @@ class ToolHost:
         self.token: str | None = None
         self._ready = asyncio.Event()
         self._failure: BaseException | None = None
+        # Set by the first `ready`: from then on a transport error (a
+        # restarted server still down) is retried, not fatal.
+        self._was_ready = False
         self._loop_task: asyncio.Task[None] | None = None
         self._calls: dict[str, asyncio.Task[None]] = {}
         self._bound: set[str] = set()
@@ -357,7 +382,14 @@ class ToolHost:
         return list(self._toolsets.values())
 
     async def start(self) -> None:
-        await self._client.plugin_call(PLUGIN, "hello")  # PluginMissing when not loaded
+        hello = await self._client.plugin_call(PLUGIN, "hello")  # PluginMissing when not loaded
+        spoken = hello.get("protocol") if isinstance(hello, dict) else None
+        if spoken is not None and spoken != PROTOCOL:
+            # Known before serving: a serve would only be refused, and that
+            # refusal reads like a (retried) toolset race.
+            raise VersionMismatch(
+                f"the server's sdk-tools plugin speaks protocol {spoken}, this SDK speaks "
+                f"{PROTOCOL}: upgrade the older of the two")
         self._loop_task = asyncio.create_task(self._run(), name="minimal-tool-host")
         ready = asyncio.create_task(self._ready.wait())
         done, _ = await asyncio.wait({ready, self._loop_task}, timeout=READY_TIMEOUT,
@@ -450,8 +482,8 @@ class ToolHost:
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 -- reconnect on transport errors
-                if not self._ready.is_set():
-                    self._failure = error
+                if not self._was_ready:
+                    self._failure = error  # never served: start() reports it
                     return
                 log.warning("minimal_sdk: sdk-tools subscription failed: %s", error)
             if self._closing:
@@ -480,6 +512,7 @@ class ToolHost:
                                                    {"token": self.token, "session_id": session_id})
                 except Exception as error:  # noqa: BLE001
                     log.warning("minimal_sdk: rebinding %s failed: %s", session_id, error)
+            self._was_ready = True
             self._ready.set()
         elif kind == "call":
             if self._closing:
@@ -534,9 +567,11 @@ class ToolHost:
 
     async def _invoke(self, sdk_tool: SdkTool, message: dict[str, Any]) -> Any:
         args = message.get("input") or {}
-        if sdk_tool.takes_dict:
-            call_args: tuple[Any, ...] = (args,)
-            kwargs: dict[str, Any] = {}
+        if sdk_tool.takes_dict and sdk_tool.dict_param is not None:
+            call_args: tuple[Any, ...] = ()
+            kwargs: dict[str, Any] = {sdk_tool.dict_param: args}
+        elif sdk_tool.takes_dict:
+            call_args, kwargs = (args,), {}
         else:
             call_args, kwargs = (), dict(args)
         if sdk_tool.context_param is not None:
