@@ -29,6 +29,18 @@ client leaves).
 It finds the binary in this order: `server_bin=`, then `$MINIMAL_SERVER_BIN`,
 then `minimal-server` on `PATH`.
 
+## Install
+
+Python 3.10 or newer, on Linux or macOS. The SDK is not on PyPI yet; install
+it from git with uv, at the release that matches your minimal:
+
+```sh
+uv add git+https://github.com/lim8en1/minimal-sdk --tag v1.2.0
+```
+
+For a minimal built from `main`, use the SDK's `main` instead
+(`--branch main`).
+
 ## Versioning
 
 The SDK's version follows minimal's. A release (`1.2.0`, later `1.3.0`, ...)
@@ -267,17 +279,18 @@ presets yourself.
 
 ```sh
 uv sync
-uv run ruff check . && uv run mypy                   # lint and types
+uv run ruff check . && uv run ruff format --check .  # lint and format
+uv run mypy                                          # types (strict)
 uv run pytest                                        # unit tests (fake server)
-MINIMAL_BUILD=<minimal>/build uv run pytest         # + integration, real server
+MINIMAL_BUILD=<minimal>/build uv run pytest          # + integration, real server
 scripts/sync_proto.sh <minimal>                      # re-vendor the protos
 ```
 
 `<minimal>` is a checkout of [minimal](https://github.com/lim8en1/minimal)
 (built, for the integration tests).
 
-- **CI** (`.github/workflows/ci.yml`): lint, the unit suite on Python
-  3.10–3.13, a package build, a check that the vendored protos and generated
+- **CI** (`.github/workflows/ci.yml`): lint, format and types, the unit
+  suite on Python 3.10–3.13 (Linux) and 3.12 (macOS), a package build, a check that the vendored protos and generated
   code match the pinned minimal revision, and -- on main and on demand -- an
   integration job that builds minimal at that revision and runs the live
   suite.

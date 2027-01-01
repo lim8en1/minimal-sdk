@@ -16,6 +16,13 @@
   preset), and a tool no bundled plugin registers must be named through
   `plugins={"<plugin>": {"enabled_tools": [...]}}`. Needs a minimal built
   from main.
+- `client.trust` raises `MinimalError` when the server's answer is not a
+  JSON object, and `watch_status()` given neither scope says it takes exactly
+  one.
+- Install with uv from git (see the README); the SDK is not on PyPI yet.
+- Development: ruff also runs the asyncio, pytest and blind-except rules and
+  checks formatting, mypy runs `--strict`, and CI pins its actions by commit
+  (kept current by Dependabot) and runs macOS on pull requests too.
 
 ## 1.2.0
 
