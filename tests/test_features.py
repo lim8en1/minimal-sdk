@@ -20,6 +20,7 @@ from minimal_sdk import (
     build_output,
     output_schema_for,
     query,
+    strict_compatible,
 )
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 
@@ -228,10 +229,15 @@ class Order:
 
 def test_output_types_build_and_convert():
     schema = output_schema_for(Order)
-    assert schema["required"] == ["id", "parts"]
+    # Closed and fully required, the defaulted field nullable: strict.
+    assert schema["required"] == ["id", "parts", "note"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["note"] == {"type": ["string", "null"]}
     assert schema["properties"]["parts"]["items"]["required"] == ["sku", "qty"]
+    assert strict_compatible(schema)
     order = build_output(Order, {"id": "o1", "parts": [{"sku": "a", "qty": 2}]})
     assert order == Order("o1", [Part("a", 2)])
+    assert build_output(Order, {"id": "o1", "parts": [], "note": None}) == Order("o1", [])
     with pytest.raises(TypeError):
         output_schema_for(int)
     text = AgentDefinition(
@@ -243,7 +249,8 @@ def test_output_types_build_and_convert():
     front = dict(line.split(": ", 1) for line in text.split("\n---\n")[0].splitlines()[1:])
     plugins = json.loads(front['"plugins"'])
     assert '"tool_config"' not in front  # 1.2's spelling becomes the plugins' options
-    assert plugins["subagents"] == {"enabled_tools": [], "options": {"allowed": ["x"]}}
+    # subagents' allow-list is its permission list on minimal main.
+    assert plugins["subagents"] == {"enabled_tools": [], "permissions": ["x"]}
     assert plugins["node"] == {
         "options": {"input_schema": {"type": "object"}, "output_schema": schema}
     }
@@ -272,9 +279,18 @@ async def test_query_with_an_output_type(fake, options, tmp_path, monkeypatch):
     fake.service.scripts["s2"] = failing
     with pytest.raises(RunFailed, match="no order possible"):
         await collect(query("make an order", options, output_type=Order))
+
+    # A node preset by name keeps its own contract; the result is converted.
+    async def named(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        await stream.send(**turn_completed(result_json='{"id": "o3", "parts": []}'))
+        await stream.drain()
+
+    fake.service.scripts["s3"] = named
     options.agent = "a-named-preset"
-    with pytest.raises(ValueError, match="AgentDefinition"):
-        await collect(query("x", options, output_type=Order))
+    items = await collect(query("x", options, output_type=Order))
+    assert items[-1].output == Order("o3", [])
+    assert fake.service.create_requests[-1].agent_preset == "a-named-preset"
 
 
 async def test_a_fork_gets_the_requested_retention(fake, options):

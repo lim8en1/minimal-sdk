@@ -128,7 +128,12 @@ def test_a_typing_extensions_typeddict_gets_its_schema():
         "properties": {"name": {"type": "string"}, "note": {"type": "string"}},
         "required": ["name"],
     }
-    assert output_schema_for(ExtTD) == schema
+    assert output_schema_for(ExtTD) == {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "note": {"type": ["string", "null"]}},
+        "required": ["name", "note"],
+        "additionalProperties": False,
+    }
 
 
 def test_bare_containers_and_fixed_tuples():

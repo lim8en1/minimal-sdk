@@ -219,13 +219,21 @@ def _is_typeddict(hint: Any) -> bool:
     return bool(typing_extensions.is_typeddict(hint))
 
 
-def _type_schema(hint: Any) -> dict[str, Any]:
+# How an object schema treats its fields. None: a tool's parameters (required
+# = no default). "input": a JSON contract a value is checked against -- closed
+# (no other keys), required = no default. "output": a result contract,
+# strict-compatible -- closed, every key required, a field with a default
+# nullable instead (null stands for "use the default").
+Contract = Literal["input", "output"] | None
+
+
+def _type_schema(hint: Any, contract: Contract = None) -> dict[str, Any]:
     origin = get_origin(hint)
     if origin in _TYPEDDICT_MARKERS:  # TypedDict's Required[T] / NotRequired[T]
-        return _type_schema(get_args(hint)[0])
+        return _type_schema(get_args(hint)[0], contract)
     if origin is typing.Annotated:
         base, *meta = get_args(hint)
-        described = _type_schema(base)
+        described = _type_schema(base, contract)
         text = next((m for m in meta if isinstance(m, str)), None)
         if text:
             described["description"] = text
@@ -233,8 +241,8 @@ def _type_schema(hint: Any) -> dict[str, Any]:
     if origin in (Union, pytypes.UnionType):
         options = [a for a in get_args(hint) if a is not type(None)]
         if len(options) == 1:
-            return _type_schema(options[0])
-        return {"anyOf": [_type_schema(a) for a in options]}
+            return _type_schema(options[0], contract)
+        return {"anyOf": [_type_schema(a, contract) for a in options]}
     if origin is Literal:
         values = list(get_args(hint))
         return {"enum": values}
@@ -249,12 +257,12 @@ def _type_schema(hint: Any) -> dict[str, Any]:
             # tuple[int, str]: fixed length, one schema per position.
             return {
                 **schema,
-                "prefixItems": [_type_schema(a) for a in args],
+                "prefixItems": [_type_schema(a, contract) for a in args],
                 "minItems": len(args),
                 "maxItems": len(args),
             }
         if args and args[0] is not Ellipsis:
-            schema["items"] = _type_schema(args[0])
+            schema["items"] = _type_schema(args[0], contract)
         return schema
     if origin is dict or hint is dict:
         return {"type": "object"}
@@ -280,7 +288,8 @@ def _type_schema(hint: Any) -> dict[str, Any]:
                     f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING,
                 )
                 for f in dataclasses.fields(hint)
-            ]
+            ],
+            contract,
         )
     if _is_typeddict(hint):
         th = typing.get_type_hints(hint, include_extras=True)
@@ -297,7 +306,7 @@ def _type_schema(hint: Any) -> dict[str, Any]:
                 return True
             return key in declared
 
-        return _object_schema([(k, v, required(k, v)) for k, v in th.items()])
+        return _object_schema([(k, v, required(k, v)) for k, v in th.items()], contract)
     return {}  # Any / unknown: unconstrained
 
 
@@ -307,18 +316,29 @@ def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
     return {"anyOf": [schema, {"type": "null"}]}
 
 
-def _object_schema(fields: list[tuple[str, Any, bool]]) -> dict[str, Any]:
+def _object_schema(
+    fields: list[tuple[str, Any, bool]], contract: Contract = None
+) -> dict[str, Any]:
     """`required` means "no default": the handler needs the argument. An
     Optional with no default is required AND nullable; with a default the
-    model may simply omit it."""
+    model may simply omit it. A contract closes the object; an output
+    contract also requires every key, a defaulted one nullable."""
     properties = {}
     for name, hint, req in fields:
-        prop = _type_schema(hint)
-        properties[name] = _nullable(prop) if req and _optional(hint) and prop else prop
-    required = [name for name, _hint, req in fields if req]
+        prop = _type_schema(hint, contract)
+        nullable = _optional(hint) and (req or contract is not None)
+        if contract == "output" and not req:
+            nullable = True
+        properties[name] = _nullable(prop) if nullable and prop else prop
+    if contract == "output":
+        required = [name for name, _hint, _req in fields]
+    else:
+        required = [name for name, _hint, req in fields if req]
     schema: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         schema["required"] = required
+    if contract is not None:
+        schema["additionalProperties"] = False
     return schema
 
 

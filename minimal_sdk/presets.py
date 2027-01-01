@@ -94,11 +94,19 @@ class AgentDefinition:
       names): `sdk-tools: {options: {toolsets: [...]}}`. Its permission slice
       is `plugins=[{"sdk-tools": {"toolsets": {...}, "tools": {...}}}]`.
     - `mcp_servers`: the mcps.json servers whose tools it may call.
-    - `subagents`: the presets it may spawn (the subagents plugin's `allowed`
-      option); offers spawn_subagent.
+    - `subagents`: the presets it may spawn, as the subagents plugin's
+      permission list (those start without asking, every other is denied;
+      "*" allows every preset the operator's rules leave open; [] none);
+      offers spawn_subagent.
     - `input_schema` / `output_schema`: a node (the node plugin's options):
       the prompt must satisfy input_schema, and the turn ends through
-      submit_result with a result matching output_schema, or report_failure.
+      submit_result with a result matching output_schema, or report_failure
+      (minimal_sdk.contracts builds both from Python types). A node's
+      context is its prompt and the permission rules alone -- no AGENTS.md
+      from the directory it runs in, no saved memory -- so it behaves the
+      same anywhere (`context_contributors`; set it in `extra` to change
+      that). `result_description` is appended to submit_result's
+      description: what a good result is.
 
     `model` applies only when the preset is spawned as a subagent. `extra`
     adds other frontmatter fields (e.g. {"steps": 20}); `extra["tool_config"]`
@@ -117,7 +125,12 @@ class AgentDefinition:
     model: str | None = None
     input_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
+    result_description: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_node(self) -> bool:
+        return self.input_schema is not None or self.output_schema is not None
 
     def toolset_names(self) -> list[str]:
         names = []
@@ -163,7 +176,8 @@ class AgentDefinition:
         if self.mcp_servers:
             entries.configure("mcp", {"servers": list(self.mcp_servers)}, offer=None)
         if self.subagents is not None:
-            entries.configure("subagents", {"allowed": list(self.subagents)}, offer=None)
+            entries.offer("subagents", None)
+            entries.permit("subagents", _spawn_targets(self.subagents))
         tool_config = self.extra.get("tool_config")
         if tool_config is not None:
             if not isinstance(tool_config, dict):
@@ -172,13 +186,24 @@ class AgentDefinition:
                 )
             for plugin, options in tool_config.items():
                 # As `minimal-server --migrate-config` does: an entry made for
-                # the settings alone offers none of the plugin's tools.
+                # the settings alone offers none of the plugin's tools, and
+                # subagents' `allowed` list becomes its permission list.
+                if plugin == "subagents" and isinstance(options, dict) and "allowed" in options:
+                    options = dict(options)
+                    entries.permit("subagents", _spawn_targets(options.pop("allowed")))
+                    if not options:
+                        entries.offer("subagents", [])
+                        continue
                 entries.configure(str(plugin), options, offer=[])
         node: dict[str, Any] = {}
         if self.input_schema is not None:
             node["input_schema"] = self.input_schema
         if self.output_schema is not None:
             node["output_schema"] = self.output_schema
+        if self.result_description is not None:
+            if self.output_schema is None:
+                raise ValueError("AgentDefinition.result_description needs an output_schema")
+            node["description"] = self.result_description
         if node:
             # A node preset gets submit_result/report_failure without listing
             # them; one with an input contract only offers neither.
@@ -202,6 +227,11 @@ class AgentDefinition:
             # The turn ends only through a tool call: submit_result or
             # report_failure, never a plain answer.
             extra.setdefault("tool_choice", "final")
+        if self.is_node:
+            # The contract is the whole prompt, plus the operator's own
+            # permission rules: no AGENTS.md or saved memory, which differ
+            # from one directory, or one day, to the next.
+            extra.setdefault("context_contributors", {"enable": ["permissions-brief"]})
         front.update(extra)
         # JSON is valid YAML flow style, keys included: no quoting rules to get wrong.
         lines = [f"{json.dumps(str(key))}: {json.dumps(value)}" for key, value in front.items()]
@@ -250,6 +280,13 @@ def _named(item: Any, where: str) -> list[tuple[str, Any]]:
     if isinstance(item, dict):
         return [(str(key), value) for key, value in item.items()]
     raise ValueError(f"AgentDefinition.{where}: {item!r} is neither a name nor a map")
+
+
+def _spawn_targets(targets: Any) -> list[str]:
+    """The subagents plugin's permission list: the presets that may be spawned."""
+    if isinstance(targets, str) or not all(isinstance(t, str) and t for t in targets):
+        raise ValueError("subagents must be a list of agent preset names")
+    return list(dict.fromkeys(targets))
 
 
 class _Entries:

@@ -318,12 +318,29 @@ class SyncClient:
 
 
 def query_sync(
-    prompt: str, options: t.Options | None = None, *, output_type: Any = None
+    prompt: Any,
+    options: t.Options | None = None,
+    *,
+    output_type: Any = None,
+    input_type: Any = None,
 ) -> Iterator[t.Message]:
     """Blocking query(): yields the same messages."""
-    return _Loop.get().iterate(query(prompt, options, output_type=output_type))
+    return _Loop.get().iterate(
+        query(prompt, options, output_type=output_type, input_type=input_type)
+    )
 
 
-def query_result_sync(prompt: str, output_type: Any, options: t.Options | None = None) -> Any:
+def query_result_sync(
+    prompt: Any,
+    output_type: Any,
+    options: t.Options | None = None,
+    *,
+    input_type: Any = None,
+    allow_partial: bool = False,
+) -> Any:
     """Blocking query_result(): the run's result as `output_type`."""
-    return _run(query_result(prompt, output_type, options))
+    return _run(
+        query_result(
+            prompt, output_type, options, input_type=input_type, allow_partial=allow_partial
+        )
+    )

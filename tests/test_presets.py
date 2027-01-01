@@ -104,7 +104,7 @@ def test_the_plugins_map_is_taken_as_written_and_checked():
         AgentDefinition(prompt="p", plugins={"tools-fs": {"enabled_tools": ["*"]}}).plugin_entries()
 
 
-def test_sources_subagents_and_nodes_are_plugin_options():
+def test_sources_subagents_and_nodes_are_plugin_entries():
     agent = AgentDefinition(
         prompt="p",
         toolsets=["calc"],
@@ -115,7 +115,7 @@ def test_sources_subagents_and_nodes_are_plugin_options():
     assert agent.plugin_entries() == {
         "sdk-tools": {"options": {"toolsets": ["calc"]}},
         "mcp": {"options": {"servers": ["github"]}},
-        "subagents": {"options": {"allowed": ["explore"]}},
+        "subagents": {"permissions": ["explore"]},
         # An input contract alone offers neither submit_result nor report_failure.
         "node": {"enabled_tools": [], "options": {"input_schema": {"type": "object"}}},
     }
@@ -137,11 +137,22 @@ def test_tool_config_from_1_2_becomes_options():
         },
     )
     assert agent.plugin_entries() == {
-        "subagents": {"enabled_tools": ["spawn_subagent"], "options": {"allowed": ["explore"]}},
+        "subagents": {"enabled_tools": ["spawn_subagent"], "permissions": ["explore"]},
         # An entry made for the settings alone offers none of the plugin's tools.
         "tools-python": {"enabled_tools": [], "options": {"packages": ["rich"]}},
     }
     assert '"tool_config"' not in agent.render("n")
+
+
+def test_spawn_targets_are_the_subagents_permission_list():
+    entries = AgentDefinition(prompt="p", subagents=["explore", "explore", "*"]).plugin_entries()
+    assert entries["subagents"] == {"permissions": ["explore", "*"]}
+    # [] spawns nothing: the server then withholds the tool.
+    assert AgentDefinition(prompt="p", subagents=[]).plugin_entries()["subagents"] == {
+        "permissions": []
+    }
+    with pytest.raises(ValueError, match="preset names"):
+        AgentDefinition(prompt="p", subagents="explore").plugin_entries()  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("key", ["plugins", "tools", "tool_sources", "name", "hidden"])

@@ -10,12 +10,21 @@ from .client import (
     ServerInfo,
     Trust,
 )
+from .contracts import (
+    build_output,
+    encode_input,
+    input_schema_for,
+    output_schema_for,
+    strict_compatible,
+)
 from .errors import (
     AlreadyExists,
     EventsLost,
+    InputRejected,
     InvalidRequest,
     MinimalError,
     NotFound,
+    PartialResult,
     PluginMissing,
     PluginRefused,
     ReadOnly,
@@ -29,7 +38,7 @@ from .errors import (
     VersionMismatch,
 )
 from .presets import AgentDefinition
-from .query import build_output, output_schema_for, query, query_result
+from .query import query, query_result
 from .session import RunOutcome, Session, SessionInfo
 from .sync import SyncClient, SyncSession, query_result_sync, query_sync
 from .tools import SdkTool, ToolCall, ToolHost, ToolResult, Toolset, tool
@@ -67,8 +76,13 @@ __all__ = [
     "RunOutcome",
     "ReadOnly",
     "RunFailed",
+    "InputRejected",
+    "PartialResult",
     "query_result",
     "output_schema_for",
+    "input_schema_for",
+    "strict_compatible",
+    "encode_input",
     "build_output",
     "Groups",
     "Costs",

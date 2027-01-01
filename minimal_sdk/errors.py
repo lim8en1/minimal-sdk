@@ -47,7 +47,25 @@ class ReadOnly(MinimalError):
 
 
 class RunFailed(MinimalError):
-    """A node run reported failure (report_failure) instead of a result."""
+    """A node run ended without a usable result: it reported failure
+    (report_failure), or its result does not fit the output type. The
+    subclasses say which other way it failed."""
+
+
+class InputRejected(RunFailed):
+    """The node's input gate refused the prompt (not JSON, or not its
+    input_schema) before the model ran; the message lists the violations."""
+
+
+class PartialResult(RunFailed):
+    """The node submitted its result on the last round its step limit
+    allowed, so it may be incomplete (`minimal run` exits 2). `output` is
+    the result as the output type; `session_id` resumes the task."""
+
+    def __init__(self, message: str, output: object, session_id: str) -> None:
+        super().__init__(message)
+        self.output = output
+        self.session_id = session_id
 
 
 class NotFound(MinimalError):
