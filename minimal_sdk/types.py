@@ -247,6 +247,10 @@ class SessionLaunched:
     agent_preset: str = ""
     owned: bool = False
     focus: bool = False
+    # Increasing over the server's launches (a continue is a new launch); the
+    # SDK keeps the highest per session, so a launch heard again on another
+    # ancestor's stream is old news. 0 from a server that predates it.
+    generation: int = 0
 
 
 @dataclass
@@ -259,6 +263,7 @@ class SessionLaunchEnded:
     root_session_id: str = ""
     stop_reason: str = "unspecified"
     session_ended: bool = False
+    generation: int = 0  # the launch it ends (SessionLaunched.generation)
 
 
 @dataclass
@@ -467,6 +472,9 @@ class ConfirmationRequest:
     detail: str
     options: list[str]
     safe_option: str = ""  # the option that backs out (what "no answer" picks)
+    # The request id of the command that asks: a client answers only its own
+    # command's question. Empty when no command asks (or an older server).
+    command_request_id: str = ""
 
 
 @dataclass

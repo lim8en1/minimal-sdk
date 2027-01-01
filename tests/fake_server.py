@@ -41,11 +41,12 @@ def text_reply(text: str, stop: int = cpb.STOP_REASON_END_TURN) -> list[dict[str
 
 
 def launched(child: str, by: str = "s1", *, owned: bool = True, root: str = "s1",
-             depth: int = 1) -> dict[str, Any]:
-    """A SessionLaunchedEvent payload: `child` launched by `by` (owned by default)."""
+             depth: int = 1, generation: int = 0) -> dict[str, Any]:
+    """A SessionLaunchedEvent payload: `child` launched by `by` (owned by default;
+    generation 0 is a server that predates launch generations)."""
     return {"session_launched": pb.SessionLaunchedEvent(
         session_id=child, launched_by_session_id=by, root_session_id=root, depth=depth,
-        owned=owned)}
+        owned=owned, generation=generation)}
 
 
 def turn_completed(stop: int = cpb.STOP_REASON_END_TURN, **kw: Any) -> dict[str, Any]:

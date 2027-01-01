@@ -216,12 +216,12 @@ def server_event(
         s = ev.session_launched
         out.append(t.SessionLaunched(sid, s.session_id, s.launched_by_session_id,
                                      s.root_session_id, s.depth, s.title, s.agent_preset,
-                                     s.owned, s.focus))
+                                     s.owned, s.focus, s.generation))
     elif kind == "session_launch_ended":
         e = ev.session_launch_ended
         out.append(t.SessionLaunchEnded(sid, e.session_id, e.launched_by_session_id,
                                         e.root_session_id, stop_reason(e.stop_reason),
-                                        e.session_ended))
+                                        e.session_ended, e.generation))
     elif kind == "session_metadata":
         m = ev.session_metadata
         out.append(t.SessionMetadata(sid, m.name, m.agent_preset, m.model, m.permission_mode,
@@ -301,7 +301,7 @@ def permission_request(ev: pb.ServerEvent) -> t.PermissionRequest:
 def confirmation_request(ev: pb.ServerEvent) -> t.ConfirmationRequest:
     r = ev.confirmation_request
     return t.ConfirmationRequest(ev.session_id, r.request_id, r.kind, r.title, r.detail,
-                                 list(r.options), r.safe_option)
+                                 list(r.options), r.safe_option, r.command_request_id)
 
 
 def plugin_prompt(ev: pb.ServerEvent) -> t.PluginPrompt:

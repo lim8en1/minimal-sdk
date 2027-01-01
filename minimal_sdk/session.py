@@ -339,6 +339,19 @@ class Session:
         self._attached: set[str] = set()
         # Every launched run ever bound for SDK tool calls: released on close.
         self._bound_children: set[str] = set()
+        # Launch generations (a server that sends them; 0 = one that does
+        # not): per session, the newest launch heard of and the newest end --
+        # (generation, the session's own end) -- so a launch heard again on
+        # another stream, or the start of one already heard to end, is old
+        # news, and a continue (a newer launch) is followed afresh.
+        self._launch_gens: dict[str, int] = {}
+        self._launch_ends: dict[str, tuple[int, bool]] = {}
+        # A newer launch of a run whose previous launch's stream is still
+        # closing: attached again once that stream is done.
+        self._reattach: set[str] = set()
+        # This client's commands still running: a confirmation naming one
+        # (ConfirmationRequest.command_request_id) is ours, whatever the scope.
+        self._live_commands: set[str] = set()
         # Set at the main stream's first server event (or its end): watch()
         # returns once the server has the observer.
         self._first_event = asyncio.Event()
@@ -455,6 +468,7 @@ class Session:
         command that submits a turn, at that turn's end.
         """
         sub = self._submit("command")
+        self._live_commands.add(sub.request_id)
         cmd_args = pb.CommandArgs(positional=list(args),
                                   raw=raw if raw is not None else shlex.join(args))
         await self._send_submission(sub, pb.ClientEvent(command=pb.CommandInvocation(
@@ -802,6 +816,10 @@ class Session:
                 # Followed to its end: a continue re-announces it (a new
                 # launch of the same session), and is attached afresh.
                 self._attached.discard(stream.session_id)
+                if stream.session_id in self._reattach:
+                    # A newer launch was heard while this stream was closing.
+                    self._reattach.discard(stream.session_id)
+                    self._spawn(self._attach_child(stream.session_id))
             return
         self._first_event.set()  # watch() stops waiting: there will be none
         self._ended = True
@@ -836,10 +854,14 @@ class Session:
         ours = bool(owners) or ambient
 
         if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
-            if ours and not self._observer:
+            mine = self._confirmation_owner(ev) if kind == "confirmation_request" else None
+            if (ours if mine is None else mine) and not self._observer:
                 self._answer(stream, ev, kind)
             return
+        if kind == "session_launch_ended":
+            self._note_launch_end(ev.session_launch_ended)
         if kind == "command_result":
+            self._live_commands.discard(ev.command_result.request_id)
             waiter = self._result_waiters.get(ev.command_result.request_id)
             if waiter is not None and not waiter.done():
                 waiter.set_result(_convert.command_result(ev.session_id, ev.command_result))
@@ -876,7 +898,7 @@ class Session:
             # always: an owned run of ours is ours to follow.
             if (kind == "session_launched" and ev.session_launched.owned and ours
                     and not self._observer):
-                await self._attach_child(ev.session_launched.session_id)
+                await self._follow_launch(ev.session_launched)
 
         if kind == "session_ended":
             # A client obligation: an open stream counts as attached and
@@ -889,8 +911,14 @@ class Session:
 
     async def _handle_child(self, stream: _Stream, ev: pb.ServerEvent, kind: str | None) -> None:
         if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
-            self._answer(stream, ev, kind)  # an owned run of ours: its prompts are ours
+            # An owned run of ours: its prompts are ours -- except a question
+            # another client's command asks there.
+            mine = self._confirmation_owner(ev) if kind == "confirmation_request" else None
+            if mine is not False:
+                self._answer(stream, ev, kind)
             return
+        if kind == "session_launch_ended":
+            self._note_launch_end(ev.session_launch_ended)
         if kind == "prompt_resolved":
             task = self._pending.pop((stream.session_id, ev.prompt_resolved.request_id), None)
             if task is not None:
@@ -918,13 +946,58 @@ class Session:
                     item.errors, stream.errors = stream.errors, []
                 self._enqueue(item, owners)
         if kind == "session_launched" and ev.session_launched.owned and not unit_launch:
-            await self._attach_child(ev.session_launched.session_id)
+            await self._follow_launch(ev.session_launched)
         # Followed through its turn (and, if it started detached work, until
         # it settles), then detached: the server keeps it, and its result
         # reaches its launcher.
         if (kind in ("session_ended", "session_idle")
                 or (kind == "turn_completed" and not stream.detached)):
             self._spawn(stream.close(None))
+
+    def _confirmation_owner(self, ev: pb.ServerEvent) -> bool | None:
+        """Whose a confirmation is, when the server says (command_request_id):
+        True for a command of ours still running, False for anyone else's;
+        None when it names no command (or the server predates the field) --
+        then the turn scope decides, as before."""
+        command = ev.confirmation_request.command_request_id
+        if not command:
+            return None
+        return command in self._live_commands
+
+    def _note_launch_end(self, ended: Any) -> None:
+        if not ended.generation:
+            return
+        previous = self._launch_ends.get(ended.session_id)
+        # For one generation, the session's end supersedes its task's.
+        if (previous is None or ended.generation > previous[0]
+                or (ended.generation == previous[0] and ended.session_ended)):
+            self._launch_ends[ended.session_id] = (ended.generation, ended.session_ended)
+        if ended.generation >= self._launch_gens.get(ended.session_id, 0):
+            self._reattach.discard(ended.session_id)  # over before it was followed
+
+    async def _follow_launch(self, launched: Any) -> None:
+        """Attach to an owned run this client follows -- once per launch.
+
+        With generations (a server that sends them), a launch no newer than
+        the newest heard of, or one whose end was already heard (its start
+        came late, on another stream), is old news. A newer one is a
+        continue: followed afresh -- at once, or once the previous launch's
+        stream is done closing. Without them (generation 0) a run is
+        followed while attached and again once its stream has finished.
+        """
+        child_id, generation = launched.session_id, launched.generation
+        if generation:
+            if generation <= self._launch_gens.get(child_id, 0):
+                return
+            self._launch_gens[child_id] = generation
+            ended = self._launch_ends.get(child_id)
+            if ended is not None and generation <= ended[0]:
+                return
+            stream = self._children.get(child_id)
+            if stream is not None and stream._half_closed:
+                self._reattach.add(child_id)
+                return
+        await self._attach_child(child_id)
 
     async def _attach_child(self, child_id: str) -> None:
         if child_id in self._attached or self._closed:
