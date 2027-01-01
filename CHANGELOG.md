@@ -66,7 +66,7 @@ longer supported.
 - The sync facade covers all of it (`SyncClient.groups/costs/trust`,
   `watch`, `watch_status`, `query_result_sync`).
 
-### Fixed (repository review)
+### Fixed (reviews)
 
 - **Closing a client detaches what it only joined:** sessions from
   `attach()`, a live `resume()` or `watch()` (promoted or not) are detached
@@ -111,6 +111,32 @@ longer supported.
 - **CI and tests:** the generated-code check catches new files; an empty
   protocol pin fails; fake-server script errors fail their test; several
   tests tightened so they fail when the behaviour they name regresses.
+- **Watching and closing:** `watch()` returns once the server has registered
+  the watcher (a fast turn is no longer missed); `Session.close()` defaults by
+  role -- a joined or promoted session detaches, an owned one terminates.
+- **Subagents:** a continued run (a new launch of a finished child) is
+  attached again; a launched run's stream failure reaches its owner's
+  response; every child ever bound for tool calls is unbound on close.
+- **Resyncs:** the scope repair skips refused, withdrawn and ended turns (as
+  the C++ client does); prompts a snapshot no longer lists are abandoned; a
+  `set_model`/`set_agent` whose result fell in the gap raises `EventsLost`.
+- **Interrupting:** `interrupt(include_queued=True)` also withdraws this
+  client's later queued turns.
+- **Connecting, as the C++ client does:** one deadline for the lock wait,
+  probes and spawn; a raw socket probe (no 2 s wait on a cold start); `~`
+  expanded in targets; an unset or relative `$HOME` refused; directory and
+  lock errors are `ServerUnavailable`; the spawn log falls back to
+  `/dev/null`, and its tail keeps the fatal lines.
+- **Options:** session options deep-copy `plugin_options`; a top-level `None`
+  plugin option is refused (remove a key on update with `{"key": None}`).
+- **Tools:** the tool host keeps retrying after a failed reconnect; a
+  protocol mismatch in `hello` fails at once; explicit-schema tools get their
+  dict by name.
+- **Presets and typed results:** toolset names, null slices and permission
+  modes are checked as the server does; fixed-length tuples convert per
+  position; `query()` closes its response stream before the session.
+- `list_agents()` carries `display_name`; examples 08 and 09 clean up and
+  time out instead of leaking or hanging.
 
 ## 0.1.0
 
