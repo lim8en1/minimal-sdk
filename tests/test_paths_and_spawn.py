@@ -1,5 +1,5 @@
-"""Transport, paths and client: the second review's fixes, pinned against the
-C++ client's rules (config_paths.cpp, cli_args.cpp, server_spawn.cpp)."""
+"""Paths, probing and spawning, pinned against the C++ client's rules
+(config_paths.cpp, cli_args.cpp, server_spawn.cpp)."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def no_dir_vars(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-# --- $HOME (M4) ---------------------------------------------------------------------------
+# --- $HOME ---------------------------------------------------------------------------------------
 
 
 def test_an_unset_or_relative_home_is_refused(no_dir_vars, monkeypatch):
@@ -58,7 +58,7 @@ def test_an_xdg_dir_answers_without_home(no_dir_vars, monkeypatch):
     assert _paths.config_dir() == Path("/x/config/minimal")
 
 
-# --- ~ in a server target (M5) ------------------------------------------------------------
+# --- ~ in a server target ------------------------------------------------------------------------
 
 
 def test_a_tilde_target_is_expanded(monkeypatch):
@@ -71,7 +71,7 @@ def test_a_tilde_target_is_expanded(monkeypatch):
     assert _paths.resolve_target("localhost:7000") == "localhost:7000"
 
 
-# --- the raw socket probe (M8) ------------------------------------------------------------
+# --- the raw socket probe ------------------------------------------------------------------------
 
 
 def test_the_raw_probe_tells_absent_refused_and_accepting_apart(short_dir):
@@ -119,7 +119,7 @@ async def test_an_old_listener_is_judged_by_the_raw_connect(short_dir):
     assert time.monotonic() - start < 0.5
 
 
-# --- filesystem errors (M9) ---------------------------------------------------------------
+# --- filesystem errors ---------------------------------------------------------------------------
 
 
 async def test_an_uncreatable_data_dir_is_server_unavailable(short_dir, monkeypatch):
@@ -141,7 +141,7 @@ async def test_an_unopenable_spawn_lock_is_server_unavailable(short_dir, monkeyp
         await _transport.ensure_server(f"unix://{short_dir}/s.sock", server_bin="/bin/sh")
 
 
-# --- one startup budget (M10) -------------------------------------------------------------
+# --- one startup budget --------------------------------------------------------------------------
 
 
 async def test_the_lock_wait_and_the_spawn_share_one_budget(short_dir, monkeypatch):
@@ -180,7 +180,7 @@ async def test_connect_passes_its_one_budget_down(fake, options, monkeypatch):
     assert before < deadlines[0] <= time.monotonic() + _transport.STARTUP_TIMEOUT
 
 
-# --- plugin options (M12) -----------------------------------------------------------------
+# --- plugin options ------------------------------------------------------------------------------
 
 
 def test_a_plugins_options_are_an_object_never_null():
@@ -191,7 +191,7 @@ def test_a_plugins_options_are_an_object_never_null():
         == {"max_usd": None}
 
 
-# --- the spawn log (m16, m17) -------------------------------------------------------------
+# --- the spawn log -------------------------------------------------------------------------------
 
 
 def test_the_log_tail_follows_the_cpp_markers_and_drops_noise(tmp_path):
@@ -218,7 +218,7 @@ def test_an_unopenable_spawn_log_falls_back_to_dev_null(tmp_path):
         os.close(fd)
 
 
-# --- presets (m20) ------------------------------------------------------------------------
+# --- presets -------------------------------------------------------------------------------------
 
 
 async def test_list_agents_keeps_the_display_name(fake, options):

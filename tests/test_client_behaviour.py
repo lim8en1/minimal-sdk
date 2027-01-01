@@ -1,4 +1,4 @@
-"""Review fixes: transport, paths and client (the repository review of 2026-12-31)."""
+"""Client behaviour: paths, spawning, handover, closing, leaks and options."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from minimal_sdk import client as client_module
 from minimal_sdk._proto.minimal.v1 import session_service_pb2 as pb
 from minimal_sdk.tools import ToolHost, Toolset
 
-# --- paths and binaries (M5, M7, m13) ---------------------------------------------------
+# --- paths and binaries --------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def test_a_relative_server_binary_is_returned_absolute(tmp_path, monkeypatch):
     assert found.is_absolute() and str(found) == os.path.abspath("srv")
 
 
-# --- spawn lock and spawn failures (m18, m19) ---------------------------------------------
+# --- spawn lock and spawn failures ---------------------------------------------------------------
 
 
 def _open_fds() -> int:
@@ -87,7 +87,7 @@ async def test_a_spawn_oserror_is_server_unavailable(short_dir, monkeypatch):
         await _transport.ensure_server(f"unix://{short_dir}/s.sock", server_bin="/bin/sh")
 
 
-# --- handover (M11) -------------------------------------------------------------------------
+# --- handover ------------------------------------------------------------------------------------
 
 
 async def test_a_successor_server_is_not_waited_on_as_the_draining_one(fake):
@@ -104,7 +104,7 @@ async def test_a_successor_server_is_not_waited_on_as_the_draining_one(fake):
         await _transport.wait_for_next_server(target, time.monotonic() + 0.6, reached)
 
 
-# --- presence errors (M13) ----------------------------------------------------------------
+# --- presence errors -----------------------------------------------------------------------------
 
 
 async def test_a_presence_failure_is_a_minimal_error(fake, options):
@@ -115,7 +115,7 @@ async def test_a_presence_failure_is_a_minimal_error(fake, options):
     assert not isinstance(raised.value, grpc.aio.AioRpcError)
 
 
-# --- a cancelled tool host start (M14) ----------------------------------------------------
+# --- a cancelled tool host start -----------------------------------------------------------------
 
 
 async def test_a_cancelled_connect_closes_its_tool_host(fake, options, monkeypatch):
@@ -142,7 +142,7 @@ async def test_a_cancelled_connect_closes_its_tool_host(fake, options, monkeypat
     assert client.tool_host is None
 
 
-# --- closing joined sessions (M15) --------------------------------------------------------
+# --- closing joined sessions ---------------------------------------------------------------------
 
 
 async def test_closing_the_client_detaches_sessions_it_joined(fake, options):
@@ -156,7 +156,7 @@ async def test_closing_the_client_detaches_sessions_it_joined(fake, options):
     assert fake.service.ends("live-2") == [pb.EndSession.DETACH]
 
 
-# --- leaks after creation (M16, m24) ------------------------------------------------------
+# --- leaks after creation ------------------------------------------------------------------------
 
 
 async def test_a_fork_whose_retention_fails_is_removed(fake, options):
@@ -184,7 +184,7 @@ async def test_a_created_session_that_cannot_be_opened_is_removed(fake, options,
     assert fake.service.deleted == ["s1"]
 
 
-# --- plugin options given as JSON text (M12), costs payloads (m21) ------------------------
+# --- plugin options given as JSON text, costs payloads -------------------------------------------
 
 
 async def test_a_group_budget_merges_into_json_text_options(fake, options):
@@ -203,7 +203,7 @@ async def test_costs_totals_for_an_empty_session_id_names_the_session(fake, opti
     assert json.loads(fake.service.plugin_calls[-1].json_payload) == {"session_id": ""}
 
 
-# --- session options are copies (m23) -----------------------------------------------------
+# --- session options are copies ------------------------------------------------------------------
 
 
 async def test_a_sessions_options_do_not_share_mutable_fields(fake, options):
@@ -212,7 +212,7 @@ async def test_a_sessions_options_do_not_share_mutable_fields(fake, options):
     async with MinimalClient(options) as client:
         session = await client.create_session()
         session.options.plugin_options["other"] = {}
-        # A plugin's own options too: a shallow copy shared these (M13).
+        # A plugin's own options too: a shallow copy shared these.
         session.options.plugin_options["cost-tracker"]["max_usd"] = 99
         session.options.signals.append("b")
         session.options.toolsets.append("x")

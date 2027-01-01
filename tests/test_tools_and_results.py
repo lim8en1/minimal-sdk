@@ -1,4 +1,4 @@
-"""Review fixes: tools, typed results, the sync API, presets, examples."""
+"""Tools, typed results, the sync API, presets and the examples' helpers."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ class Order:
     parts: list[Part]
 
 
-# --- typed results (M17, M18, m28) -------------------------------------------------------
+# --- typed results -------------------------------------------------------------------------------
 
 
 def _ended_modes(fake) -> dict[str, list[int]]:
@@ -73,7 +73,7 @@ def _ended_modes(fake) -> dict[str, list[int]]:
 ])
 async def test_a_typed_run_that_fails_raises_and_is_detached(fake, options, tmp_path,
                                                              monkeypatch, result):
-    # M17/M18: RunFailed, never a str/list "as" the type -- and the finished
+    # RunFailed, never a str/list "as" the type -- and the finished
     # turn's session is detached (kept, resumable), not interrupted/terminated.
     monkeypatch.setenv("MINIMAL_CONFIG_DIR", str(tmp_path))
 
@@ -100,14 +100,14 @@ def test_build_output_refuses_what_does_not_fit():
 
 
 def test_output_type_must_be_a_bare_dataclass_or_typeddict():
-    # m28: these schema-build fine but would come back as raw dicts.
+    # These schema-build fine but would come back as raw dicts.
     for wrapped in (Optional[Order], Annotated[Order, "an order"], Order | None):  # noqa: UP045 -- typing.Optional on purpose
         with pytest.raises(TypeError, match="dataclass or TypedDict"):
             output_schema_for(wrapped)
     assert output_schema_for(Order)["required"] == ["id", "parts"]
 
 
-# --- schemas (M30, m39, m40, m41) ---------------------------------------------------------
+# --- schemas -------------------------------------------------------------------------------------
 
 
 class ExtTD(typing_extensions.TypedDict, total=False):
@@ -151,7 +151,7 @@ def test_a_positional_only_tool_is_refused_up_front():
         tool(add)
 
 
-# --- the tool host (M31, m42, m44) --------------------------------------------------------
+# --- the tool host -------------------------------------------------------------------------------
 
 
 @tool
@@ -225,7 +225,7 @@ async def test_a_reused_call_id_keeps_the_newer_calls_entry():
     await asyncio.gather(old, new, return_exceptions=True)
 
 
-# --- the sync API (M27, M28, M29, m34, m36) -----------------------------------------------
+# --- the sync API --------------------------------------------------------------------------------
 
 
 def _public(cls) -> set[str]:
@@ -281,7 +281,7 @@ def test_the_sync_loop_closes_a_coroutine_it_refuses():
     assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
 
 
-# --- presets (m26, m27) -------------------------------------------------------------------
+# --- presets -------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("slice_, match", [
@@ -294,7 +294,7 @@ def test_bad_sdk_tools_slices_are_refused(slice_, match):
         AgentDefinition(prompt="p", plugins=[{"sdk-tools": slice_}]).render("n")
 
 
-# --- examples (M2, m10) -------------------------------------------------------------------
+# --- examples ------------------------------------------------------------------------------------
 
 
 def _example(name: str):

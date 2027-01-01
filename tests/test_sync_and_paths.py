@@ -90,7 +90,7 @@ def test_resolve_target_relative_and_default(monkeypatch, fake):
 
 
 def test_relative_dirs_are_ignored_like_the_cpp_client(monkeypatch, tmp_path):
-    # review: the binaries ignore a relative dir with a warning; raising made
+    # The binaries ignore a relative dir with a warning; raising made
     # the SDK fail where `minimal` works.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
