@@ -19,12 +19,22 @@ asyncio.run(main())
 ```
 
 The SDK talks to the local minimal server over gRPC, the same protocol the
-`minimal` TUI and `minimal run` use, and needs **minimal 1.2 or later**. If no
+`minimal` TUI and `minimal run` use; use the SDK release that matches your
+minimal (see [Versioning](#versioning)). If no
 server is running, the SDK starts one, and the client holds the server's
 `Presence` stream while it is connected (the server exits soon after its last
 client leaves).
 It finds the binary in this order: `server_bin=`, then `$MINIMAL_SERVER_BIN`,
 then `minimal-server` on `PATH`.
+
+## Versioning
+
+The SDK's version follows minimal's. A release (`1.2.0`, later `1.3.0`, ...)
+speaks exactly that minimal release's protocol and preset format, and is
+tagged when minimal tags the release. Between releases the SDK's `main`
+tracks minimal's `main` (a `.dev` version, e.g. `1.3.0.dev0`) and may need a
+minimal built from `main`. `minimal_sdk/_proto/SOURCE` and `MINIMAL_VERSION`
+record the minimal revision and version the protocol was taken from.
 
 ## Sessions
 

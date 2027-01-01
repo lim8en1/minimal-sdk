@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.2.0
+## 1.2.0
+
+The SDK's version now follows minimal's: 1.2.0 speaks minimal 1.2.0's protocol
+(this release was developed as 0.2.0).
 
 Requires **minimal 1.2** (protocol vendored from v1.2.0); 1.1 servers are no
 longer supported.

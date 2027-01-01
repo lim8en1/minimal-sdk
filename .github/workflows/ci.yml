@@ -93,6 +93,8 @@ jobs:
           sparse-checkout: proto
       - name: Vendored protos match the pinned revision
         run: diff -r minimal/proto/minimal/v1 proto/minimal/v1
+      - name: The recorded minimal version matches the pinned revision
+        run: test "$(scripts/minimal_version.sh minimal)" = "$(cat minimal_sdk/_proto/MINIMAL_VERSION)"
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
