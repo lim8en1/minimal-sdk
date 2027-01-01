@@ -88,16 +88,19 @@ _BY_CODE: dict[Any, type[MinimalError]] = {
 }
 
 
-def from_rpc(error: grpc.aio.AioRpcError, *, plugin: str | None = None,
-             method: str | None = None) -> MinimalError:
+def from_rpc(
+    error: grpc.aio.AioRpcError, *, plugin: str | None = None, method: str | None = None
+) -> MinimalError:
     """The MinimalError for a failed call (chain it: `raise from_rpc(e) from e`)."""
     code = error.code()
     details = error.details() or code.name
     cls: type[MinimalError]
     if plugin is not None and code == grpc.StatusCode.NOT_FOUND:
         cls = PluginMissing
-        details = (f"server plugin {plugin!r} has no method {method!r} "
-                   f"(is the plugin installed and enabled?): {details}")
+        details = (
+            f"server plugin {plugin!r} has no method {method!r} "
+            f"(is the plugin installed and enabled?): {details}"
+        )
     elif plugin is not None and code == grpc.StatusCode.FAILED_PRECONDITION:
         cls = PluginRefused
     else:

@@ -26,16 +26,20 @@ async def collect(agen):
     return [item async for item in agen]
 
 
-async def test_an_owned_subagent_is_attached_and_its_output_delivered(live, arena, provider,
-                                                                      monkeypatch):
+async def test_an_owned_subagent_is_attached_and_its_output_delivered(
+    live, arena, provider, monkeypatch
+):
     monkeypatch.setenv("MINIMAL_CONFIG_DIR", str(arena.config))
-    provider.script.extend([
-        [("spawn_subagent", {"agent_preset": "explore", "task": "look around"})],
-        "the child looked",
-        "parent finished",
-    ])
+    provider.script.extend(
+        [
+            [("spawn_subagent", {"agent_preset": "explore", "task": "look around"})],
+            "the child looked",
+            "parent finished",
+        ]
+    )
     live.agent = AgentDefinition(
-        prompt="Delegate.", tools=["spawn_subagent"], subagents=["explore"])
+        prompt="Delegate.", tools=["spawn_subagent"], subagents=["explore"]
+    )
     live.can_use_tool = lambda request: PermissionAllow()
 
     async with MinimalClient(live) as client:
@@ -60,8 +64,10 @@ async def test_an_owned_subagent_is_attached_and_its_output_delivered(live, aren
         info = await client.get_session(child)
         assert info.launched_by_session_id == session.session_id
         assert info.root_session_id == session.session_id and info.depth == 1
-        kids = [s.session_id async for s in client.list_sessions(cwd=live.cwd,
-                                                                 children_of=session.session_id)]
+        kids = [
+            s.session_id
+            async for s in client.list_sessions(cwd=live.cwd, children_of=session.session_id)
+        ]
         assert kids == [child]
 
 
@@ -114,9 +120,11 @@ def other(x: int) -> str:
 
 
 async def test_a_toolset_served_with_different_tools_is_refused(live):
-    async with MinimalClient(Options(server=live.server, autospawn=False,
-                                     toolsets=[Toolset("calc", [add])])):
+    async with MinimalClient(
+        Options(server=live.server, autospawn=False, toolsets=[Toolset("calc", [add])])
+    ):
         with pytest.raises(PluginRefused, match="already served"):
-            async with MinimalClient(Options(server=live.server, autospawn=False,
-                                             toolsets=[Toolset("calc", [other])])):
+            async with MinimalClient(
+                Options(server=live.server, autospawn=False, toolsets=[Toolset("calc", [other])])
+            ):
                 pass

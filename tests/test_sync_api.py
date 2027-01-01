@@ -13,7 +13,8 @@ from minimal_sdk.session import Session
 
 # --- cleanup ------------------------------------------------------------------------------
 def test_a_sync_iterators_cleanup_failure_does_not_mask_the_callers_error(
-        fake, options, monkeypatch):
+    fake, options, monkeypatch
+):
     async def broken_close(self, mode="terminate"):
         raise RuntimeError("cleanup failed")
 

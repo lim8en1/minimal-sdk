@@ -1,6 +1,6 @@
 """The blocking API, for scripts and notebooks: no asyncio in sight.
 
-    uv run python examples/10_sync.py
+uv run python examples/10_sync.py
 """
 
 from __future__ import annotations
@@ -14,8 +14,11 @@ def main() -> None:
     args = parse_args(__doc__)
     with Sandbox() as project:
         run = options(args, project)
-        one_shot = "".join(m.text for m in query_sync("Say hello in French, one word.", run)
-                           if isinstance(m, AssistantMessage))
+        one_shot = "".join(
+            m.text
+            for m in query_sync("Say hello in French, one word.", run)
+            if isinstance(m, AssistantMessage)
+        )
         print("one-shot:", one_shot)
 
         def text(messages) -> str:

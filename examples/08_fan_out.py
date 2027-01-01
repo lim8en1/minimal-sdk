@@ -45,14 +45,19 @@ async def watch(client: MinimalClient, group_id: str, seen: set[str]) -> None:
 
 
 async def main() -> None:
-    args = parse_args(__doc__, extra=lambda p: p.add_argument(
-        "--runs", type=int, default=len(QUESTIONS), help="parallel runs (questions repeat)"))
+    args = parse_args(
+        __doc__,
+        extra=lambda p: p.add_argument(
+            "--runs", type=int, default=len(QUESTIONS), help="parallel runs (questions repeat)"
+        ),
+    )
     questions = [QUESTIONS[i % len(QUESTIONS)] for i in range(args.runs)]
     with Sandbox() as project:
         base = options(args, project)
         async with MinimalClient(base) as client:
-            group, _ = await client.groups.create("fan-out-example", title="Fan-out example",
-                                                  budget_usd=0.25 * args.runs, cwd=project)
+            group, _ = await client.groups.create(
+                "fan-out-example", title="Fan-out example", budget_usd=0.25 * args.runs, cwd=project
+            )
             print(f"group {group.name} ({group.group_id})")
             run_options = options(args, project, group=group.group_id, budget_usd=0.25)
             seen: set[str] = set()
@@ -65,13 +70,14 @@ async def main() -> None:
                     outcome = result.stop_reason if result else "no result"
                     print(f"- {question[:50]}...: {outcome}")
                 # The tool that runs a group records its outcome.
-                finished = sum(1 for r in results
-                               if r is not None and r.stop_reason == "end_turn")
+                finished = sum(1 for r in results if r is not None and r.stop_reason == "end_turn")
                 outcome = "ok" if finished == len(results) else "partial" if finished else "failed"
                 await client.groups.update(group.group_id, status=outcome)
                 costs = await client.costs.totals(group=group.group_id)
-                print(f"group spend: ${costs.cost:.5f}"
-                      f"{'' if costs.cost_known else ' (at least)'} over {costs.turns} turns")
+                print(
+                    f"group spend: ${costs.cost:.5f}"
+                    f"{'' if costs.cost_known else ' (at least)'} over {costs.turns} turns"
+                )
                 final = await client.groups.get(group.group_id)
                 print(f"group status: {final.status}, members: {final.member_count}")
                 group_status = final.status
@@ -87,10 +93,13 @@ async def main() -> None:
                     try:
                         await client.groups.delete(group.group_id)
                     except Exception as error:  # noqa: BLE001 -- never hide what failed above
-                        print(f"warning: group {group.group_id} not deleted: {error}",
-                              file=sys.stderr)
-        expect(all(r is not None and r.stop_reason == "end_turn" for r in results),
-               "every run finished")
+                        print(
+                            f"warning: group {group.group_id} not deleted: {error}", file=sys.stderr
+                        )
+        expect(
+            all(r is not None and r.stop_reason == "end_turn" for r in results),
+            "every run finished",
+        )
         expect("running" in seen, "the status view saw members running")
         expect(costs.turns >= len(questions), "the group's costs cover every run")
         expect(group_status == "ok", "the group records its outcome")

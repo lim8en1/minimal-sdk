@@ -132,8 +132,11 @@ class OwnTurnScope:
             return self._ambient()
 
         if kind == "turn_canceled":
-            if (self.turn_id is not None and ev.turn_canceled.turn_id == self.turn_id
-                    and not self.started):
+            if (
+                self.turn_id is not None
+                and ev.turn_canceled.turn_id == self.turn_id
+                and not self.started
+            ):
                 if ev.turn_canceled.removed:
                     self.withdrawn = True
                 return True
@@ -245,8 +248,7 @@ class OwnTurnScope:
         if kind == "resync_required":
             resync = ev.resync_required
             if resync.reason == "late_attach":
-                if (not self.in_turn and resync.HasField("turn_in_flight")
-                        and resync.turn_in_flight):
+                if not self.in_turn and resync.HasField("turn_in_flight") and resync.turn_in_flight:
                     self._other_turn = True
                 return False
             self._repair(resync)
@@ -272,10 +274,14 @@ class OwnTurnScope:
             return
         running = resync.HasField("turn_in_flight") and resync.turn_in_flight
         own_out = self._wake_owed or bool(self._own_tasks) or bool(self._own_waiting)
-        foreign_out = (self._foreign_wake_owed or bool(self._foreign_tasks)
-                       or bool(self._foreign_waiting))
-        self.in_turn = (running and resync.running_turn_id == 0
-                        and (own_out or (self._owner and not foreign_out)))
+        foreign_out = (
+            self._foreign_wake_owed or bool(self._foreign_tasks) or bool(self._foreign_waiting)
+        )
+        self.in_turn = (
+            running
+            and resync.running_turn_id == 0
+            and (own_out or (self._owner and not foreign_out))
+        )
         self._wake_turn = self.in_turn
         self._other_turn = running and not self.in_turn
         self._error_in_turn = False
@@ -299,10 +305,15 @@ class OwnTurnScope:
         self._unclaimed_starts.clear()
         running = resync.HasField("turn_in_flight") and resync.turn_in_flight
         own_out = self._wake_owed or bool(self._own_tasks) or bool(self._own_waiting)
-        foreign_out = (self._foreign_wake_owed or bool(self._foreign_tasks)
-                       or bool(self._foreign_waiting))
-        self.in_turn = (running and self.own_done and resync.running_turn_id == 0
-                        and (own_out or (self._owner and not foreign_out)))
+        foreign_out = (
+            self._foreign_wake_owed or bool(self._foreign_tasks) or bool(self._foreign_waiting)
+        )
+        self.in_turn = (
+            running
+            and self.own_done
+            and resync.running_turn_id == 0
+            and (own_out or (self._owner and not foreign_out))
+        )
         self._wake_turn = self.in_turn
         self._other_turn = running and not self.in_turn
         self._error_in_turn = False
@@ -348,16 +359,20 @@ class Submission:
         own = self.scope.observe(ev)
         kind = ev.WhichOneof("payload")
         if own:
-            if kind == "background_task" or (kind == "session_launched"
-                                             and ev.session_launched.owned):
+            if kind == "background_task" or (
+                kind == "session_launched" and ev.session_launched.owned
+            ):
                 self.saw_detached = True
             if kind == "turn_completed" and not self.saw_detached:
                 self.done = True
             elif kind in ("session_idle", "session_ended"):
                 self.done = True
-            elif (kind == "command_result" and self.kind == "command"
-                  and ev.command_result.request_id == self.request_id
-                  and not ev.command_result.submitted_turn):
+            elif (
+                kind == "command_result"
+                and self.kind == "command"
+                and ev.command_result.request_id == self.request_id
+                and not ev.command_result.submitted_turn
+            ):
                 self.done = True
         if self.scope.finished:
             self.done = True
@@ -367,4 +382,3 @@ class Submission:
         """A run this submission launched and OWNS (an unowned launch it saw
         is its to report, not to follow: only an owned run's end wakes it)."""
         return bool(self.scope.own_runs.get(session_id, False))
-

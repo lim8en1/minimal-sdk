@@ -1,6 +1,6 @@
 """Answering the agent's questions from code (the ask_user tool).
 
-    uv run python examples/05_ask_user.py
+uv run python examples/05_ask_user.py
 """
 
 from __future__ import annotations
@@ -31,12 +31,14 @@ async def main() -> None:
     args = parse_args(__doc__)
     agent = AgentDefinition(
         prompt="Before scheduling anything, ask the user which day they prefer with the "
-               "ask_user tool (offer Monday, Thursday and Friday), then confirm their choice.",
-        tools=["ask_user"])
+        "ask_user tool (offer Monday, Thursday and Friday), then confirm their choice.",
+        tools=["ask_user"],
+    )
     with Sandbox() as project:
         reply = ""
-        async for message in query("Schedule the deploy for me.",
-                                   options(args, project, agent=agent, on_prompt=on_prompt)):
+        async for message in query(
+            "Schedule the deploy for me.", options(args, project, agent=agent, on_prompt=on_prompt)
+        ):
             show(message)
             if isinstance(message, AssistantMessage):
                 reply += message.text

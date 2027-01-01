@@ -28,8 +28,9 @@ def turn(role: Role = Role.OWNER) -> Submission:
 
 
 def result(request_id: str, *, submitted_turn: bool = False) -> pb.ServerEvent:
-    return pb.ServerEvent(command_result=pb.CommandResult(
-        request_id=request_id, submitted_turn=submitted_turn))
+    return pb.ServerEvent(
+        command_result=pb.CommandResult(request_id=request_id, submitted_turn=submitted_turn)
+    )
 
 
 def test_a_turn_with_no_detached_work_is_done_at_its_turn_completed():

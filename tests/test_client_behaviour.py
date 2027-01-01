@@ -189,15 +189,17 @@ async def test_a_created_session_that_cannot_be_opened_is_removed(fake, options,
 
 async def test_a_group_budget_merges_into_json_text_options(fake, options):
     async with MinimalClient(options) as client:
-        await client.groups.create("g", budget_usd=2.0,
-                                   plugin_options={"cost-tracker": '{"max_usd": 0.5}'})
+        await client.groups.create(
+            "g", budget_usd=2.0, plugin_options={"cost-tracker": '{"max_usd": 0.5}'}
+        )
     sent = json.loads(fake.service.group_requests[0].plugin_options["cost-tracker"])
     assert sent == {"max_usd": 0.5, "group_max_usd": 2.0}
 
 
 async def test_costs_totals_for_an_empty_session_id_names_the_session(fake, options):
     fake.service.plugin_handler = lambda request: json.dumps(
-        {"total_cost": 0, "total_cost_known": True, "turns": 0, "currency": "USD"})
+        {"total_cost": 0, "total_cost_known": True, "turns": 0, "currency": "USD"}
+    )
     async with MinimalClient(options) as client:
         await client.costs.totals(session_id="")
     assert json.loads(fake.service.plugin_calls[-1].json_payload) == {"session_id": ""}

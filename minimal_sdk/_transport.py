@@ -112,8 +112,10 @@ def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
     returned is absolute: it is checked here, in this process's directory,
     and run from "/".
     """
-    for source, candidate in (("server_bin", explicit),
-                              ("$MINIMAL_SERVER_BIN", os.environ.get("MINIMAL_SERVER_BIN"))):
+    for source, candidate in (
+        ("server_bin", explicit),
+        ("$MINIMAL_SERVER_BIN", os.environ.get("MINIMAL_SERVER_BIN")),
+    ):
         if candidate:
             if not _executable_file(str(candidate)):
                 raise ServerUnavailable(f"{source} {str(candidate)!r} is not an executable file")
@@ -122,8 +124,7 @@ def find_server_binary(explicit: str | os.PathLike[str] | None = None) -> Path:
     if on_path:
         return Path(os.path.abspath(on_path))
     raise ServerUnavailable(
-        "cannot find minimal-server: pass server_bin=, set $MINIMAL_SERVER_BIN, "
-        "or put it on PATH"
+        "cannot find minimal-server: pass server_bin=, set $MINIMAL_SERVER_BIN, or put it on PATH"
     )
 
 
@@ -149,7 +150,7 @@ def _log_tail(log: Path, start: int, limit: int = 4000) -> str:
             fatal_lines.append(line)
         elif not any(marker in line for marker in NOISE_MARKERS):
             rest_lines.append(line)
-    fatal = "\n".join(fatal_lines)[-limit // 2:]
+    fatal = "\n".join(fatal_lines)[-limit // 2 :]
     rest = "\n".join(rest_lines)
     room = max(limit - len(fatal) - 1, 0)
     tail = rest[-room:] if room else ""
@@ -200,10 +201,13 @@ def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen[byte
             log_fd = _open_log(log)
             try:
                 process = subprocess.Popen(
-                    [str(binary), "--listen", str(socket),
-                     "--spawn-status-fd", str(write_end)],
-                    stdin=devnull, stdout=log_fd, stderr=log_fd,
-                    pass_fds=(write_end,), cwd="/", start_new_session=True,
+                    [str(binary), "--listen", str(socket), "--spawn-status-fd", str(write_end)],
+                    stdin=devnull,
+                    stdout=log_fd,
+                    stderr=log_fd,
+                    pass_fds=(write_end,),
+                    cwd="/",
+                    start_new_session=True,
                 )
             finally:
                 os.close(log_fd)
@@ -289,7 +293,8 @@ async def ensure_server(
             if time.monotonic() >= deadline:
                 raise ServerUnavailable(
                     f"another client's server start at {socket} did not finish within "
-                    f"{budget} (log: {log})")
+                    f"{budget} (log: {log})"
+                )
             await asyncio.sleep(min(POLL_INTERVAL, max(_left(deadline), 0.0)))
 
     try:
@@ -301,9 +306,11 @@ async def ensure_server(
         if time.monotonic() >= deadline:
             raise ServerUnavailable(
                 f"another client's server start at {socket} did not finish within {budget} "
-                f"(log: {log})" if waited else
-                f"no server answered at {target} within the startup budget ({budget}); "
-                "none was started")
+                f"(log: {log})"
+                if waited
+                else f"no server answered at {target} within the startup budget ({budget}); "
+                "none was started"
+            )
         try:
             log_start = log.stat().st_size
         except OSError:
@@ -358,8 +365,9 @@ async def hold_presence(stub: pb_grpc.SessionServiceStub) -> Any:
         raise ServerUnavailable("the server did not confirm this client's presence") from None
     except grpc.aio.AioRpcError as error:
         if error.code() == grpc.StatusCode.UNIMPLEMENTED:
-            raise VersionMismatch("the server predates minimal 1.2 (no Presence); "
-                                  "this SDK needs minimal 1.2 or later") from error
+            raise VersionMismatch(
+                "the server predates minimal 1.2 (no Presence); this SDK needs minimal 1.2 or later"
+            ) from error
         if error.code() == grpc.StatusCode.UNAVAILABLE:
             raise ServerDraining(error.details() or "") from error
         raise from_rpc(error) from error
@@ -385,8 +393,9 @@ def socket_file_id(socket: Path | None) -> tuple[int, int, int] | None:
     return (st.st_dev, st.st_ino, st.st_ctime_ns)
 
 
-async def wait_for_next_server(target: str, budget_end: float,
-                               reached: tuple[int, int, int] | None) -> None:
+async def wait_for_next_server(
+    target: str, budget_end: float, reached: tuple[int, int, int] | None
+) -> None:
     """After a hold was turned away: wait until the exiting server is gone.
 
     An exiting server holds the spawn lock until it is gone, so once the lock
@@ -409,8 +418,11 @@ async def wait_for_next_server(target: str, budget_end: float,
     # The old listener is judged by the raw connect alone (accepting or not),
     # as the C++ client does: a handshake that fails for another reason must
     # not count an old server that still accepts as gone.
-    while (reached is not None and socket_file_id(socket) == reached
-           and socket_state(socket) == ACCEPTING):
+    while (
+        reached is not None
+        and socket_file_id(socket) == reached
+        and socket_state(socket) == ACCEPTING
+    ):
         if time.monotonic() >= budget_end:
             raise ServerUnavailable(f"the server at {target} did not finish shutting down")
         await asyncio.sleep(min(POLL_INTERVAL, max(_left(budget_end), 0.0)))
@@ -424,8 +436,9 @@ async def check_server(stub: pb_grpc.SessionServiceStub) -> pb.ServerInfo | None
     UNIMPLEMENTED is accepted, and an unreachable answer is only a warning.
     """
     try:
-        info: pb.ServerInfo = await stub.GetServerInfo(pb.GetServerInfoRequest(),
-                                                       timeout=PROBE_TIMEOUT)
+        info: pb.ServerInfo = await stub.GetServerInfo(
+            pb.GetServerInfoRequest(), timeout=PROBE_TIMEOUT
+        )
         return info
     except grpc.aio.AioRpcError as error:
         if error.code() == grpc.StatusCode.UNIMPLEMENTED:

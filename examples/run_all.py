@@ -31,8 +31,11 @@ def main() -> int:
     available = sorted(HERE.glob("[0-9][0-9]_*.py"))
     unknown = [n for n in args.only if n not in {p.name[:2] for p in available}]
     if unknown:
-        print(f"no example numbered {', '.join(unknown)} "
-              f"(have {', '.join(p.name[:2] for p in available)})", file=sys.stderr)
+        print(
+            f"no example numbered {', '.join(unknown)} "
+            f"(have {', '.join(p.name[:2] for p in available)})",
+            file=sys.stderr,
+        )
         return 2
     examples = [p for p in available if not args.only or p.name[:2] in args.only]
     passed, failed = [], []

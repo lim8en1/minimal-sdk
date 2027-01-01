@@ -18,7 +18,7 @@ def enum_name(enum_type: Any, value: int, prefix: str) -> str:
     except ValueError:
         return "unspecified"
     if name.startswith(prefix):
-        name = name[len(prefix):]
+        name = name[len(prefix) :]
     return name.lower()
 
 
@@ -33,8 +33,9 @@ def struct_to_dict(struct: Any) -> dict[str, Any]:
 
 
 def usage(u: cpb.Usage) -> t.Usage:
-    return t.Usage(u.input_tokens, u.output_tokens, u.cache_read_input_tokens,
-                   u.cache_creation_input_tokens)
+    return t.Usage(
+        u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens
+    )
 
 
 def content_block(block: cpb.ContentBlock) -> t.ContentBlock:
@@ -44,14 +45,18 @@ def content_block(block: cpb.ContentBlock) -> t.ContentBlock:
     if kind == "thinking":
         return t.ThinkingBlock(block.thinking.text, block.thinking.redacted)
     if kind == "tool_use":
-        return t.ToolUseBlock(block.tool_use.id, block.tool_use.name,
-                              struct_to_dict(block.tool_use.input))
+        return t.ToolUseBlock(
+            block.tool_use.id, block.tool_use.name, struct_to_dict(block.tool_use.input)
+        )
     if kind == "tool_result":
         r = block.tool_result
         return t.ToolResultBlock(
-            r.tool_use_id, [content_block(c) for c in r.content], r.is_error,
+            r.tool_use_id,
+            [content_block(c) for c in r.content],
+            r.is_error,
             r.summary if r.HasField("summary") else None,
-            parse_json(r.display_json) if r.HasField("display_json") else None)
+            parse_json(r.display_json) if r.HasField("display_json") else None,
+        )
     return t.TextBlock("")
 
 
@@ -59,18 +64,31 @@ def stored_message(session_id: str, stored: pb.StoredMessage) -> t.StoredMessage
     content = [content_block(c) for c in stored.message.content]
     if stored.message.role == cpb.ROLE_ASSISTANT:
         msg: t.AssistantMessage | t.UserMessage = t.AssistantMessage(
-            session_id, content, model=stored.model)
+            session_id, content, model=stored.model
+        )
     else:
         msg = t.UserMessage(session_id, content)
-    return t.StoredMessage(stored.seq, msg, stored.created_at_unix_ms,
-                           stored.agent_preset, stored.model, stored.sent_by_session_id)
+    return t.StoredMessage(
+        stored.seq,
+        msg,
+        stored.created_at_unix_ms,
+        stored.agent_preset,
+        stored.model,
+        stored.sent_by_session_id,
+    )
 
 
 def error_event(session_id: str, e: cpb.ErrorEvent) -> t.ErrorEvent:
     return t.ErrorEvent(
-        session_id, e.message, enum_name(cpb.LlmErrorCategory, e.category, "LLM_ERROR_CATEGORY_"),
-        e.http_status if e.HasField("http_status") else None, e.is_retryable,
-        e.plugin, e.code, e.request_id)
+        session_id,
+        e.message,
+        enum_name(cpb.LlmErrorCategory, e.category, "LLM_ERROR_CATEGORY_"),
+        e.http_status if e.HasField("http_status") else None,
+        e.is_retryable,
+        e.plugin,
+        e.code,
+        e.request_id,
+    )
 
 
 def turn_queued(session_id: str, q: pb.TurnQueuedEvent) -> t.TurnQueued:
@@ -79,17 +97,32 @@ def turn_queued(session_id: str, q: pb.TurnQueuedEvent) -> t.TurnQueued:
 
 def command_result(session_id: str, r: pb.CommandResult) -> t.CommandResult:
     display = enum_name(pb.CommandDisplay, r.display, "COMMAND_DISPLAY_")
-    return t.CommandResult(session_id, r.request_id,
-                           enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
-                           r.message, r.submitted_turn,
-                           "status" if display == "unspecified" else display, r.view_hint)
+    return t.CommandResult(
+        session_id,
+        r.request_id,
+        enum_name(pb.CommandStatus, r.status, "COMMAND_STATUS_"),
+        r.message,
+        r.submitted_turn,
+        "status" if display == "unspecified" else display,
+        r.view_hint,
+    )
 
 
 def compaction(session_id: str, c: pb.CompactionEvent) -> t.Compaction:
-    return t.Compaction(session_id, c.trigger, c.folded_messages, c.tokens_before,
-                        c.tokens_after, c.summary, c.skipped, c.warning,
-                        c.reported_tokens_before, c.at_seq, c.boundary_seq,
-                        c.created_at_unix_ms)
+    return t.Compaction(
+        session_id,
+        c.trigger,
+        c.folded_messages,
+        c.tokens_before,
+        c.tokens_after,
+        c.summary,
+        c.skipped,
+        c.warning,
+        c.reported_tokens_before,
+        c.at_seq,
+        c.boundary_seq,
+        c.created_at_unix_ms,
+    )
 
 
 def parse_json(text: str) -> Any:
@@ -142,7 +175,8 @@ class Assembler:
             b["id"], b["name"] = ev.tool_use_start.id, ev.tool_use_start.name
         elif kind == "tool_use_input_delta":
             self._block(ev.tool_use_input_delta.block_index, "tool_use")["json"] += (
-                ev.tool_use_input_delta.partial_json)
+                ev.tool_use_input_delta.partial_json
+            )
         elif kind == "message_delta":
             self._stop = stop_reason(ev.message_delta.stop_reason)
         elif kind == "usage":
@@ -182,9 +216,7 @@ def _stream_event_data(ev: cpb.StreamEvent) -> tuple[str, dict[str, Any]]:
     return kind, data
 
 
-def server_event(
-    ev: pb.ServerEvent, assembler: Assembler, *, partial: bool
-) -> list[t.Message]:
+def server_event(ev: pb.ServerEvent, assembler: Assembler, *, partial: bool) -> list[t.Message]:
     """Convert one ServerEvent to the items a session yields.
 
     Request payloads (permission/confirmation/plugin prompts) are handled by
@@ -202,34 +234,73 @@ def server_event(
             out.append(msg)
     elif kind == "tool_execution":
         e = ev.tool_execution
-        out.append(t.ToolExecution(
-            sid, e.tool_use_id, e.tool_name, e.started, e.summary,
-            struct_to_dict(e.input) if e.HasField("input") else None,
-            e.is_error if e.HasField("is_error") else None, e.duration_ms,
-            e.backgroundable, e.started_at_unix_ms, e.command_request_id))
+        out.append(
+            t.ToolExecution(
+                sid,
+                e.tool_use_id,
+                e.tool_name,
+                e.started,
+                e.summary,
+                struct_to_dict(e.input) if e.HasField("input") else None,
+                e.is_error if e.HasField("is_error") else None,
+                e.duration_ms,
+                e.backgroundable,
+                e.started_at_unix_ms,
+                e.command_request_id,
+            )
+        )
     elif kind == "tool_output_delta":
-        out.append(t.ToolOutput(sid, ev.tool_output_delta.tool_use_id,
-                                ev.tool_output_delta.chunk))
+        out.append(t.ToolOutput(sid, ev.tool_output_delta.tool_use_id, ev.tool_output_delta.chunk))
     elif kind == "command_result":
         r = ev.command_result
         out.append(command_result(sid, r))
     elif kind == "session_launched":
         s = ev.session_launched
-        out.append(t.SessionLaunched(sid, s.session_id, s.launched_by_session_id,
-                                     s.root_session_id, s.depth, s.title, s.agent_preset,
-                                     s.owned, s.focus, s.generation))
+        out.append(
+            t.SessionLaunched(
+                sid,
+                s.session_id,
+                s.launched_by_session_id,
+                s.root_session_id,
+                s.depth,
+                s.title,
+                s.agent_preset,
+                s.owned,
+                s.focus,
+                s.generation,
+            )
+        )
     elif kind == "session_launch_ended":
         e = ev.session_launch_ended
-        out.append(t.SessionLaunchEnded(sid, e.session_id, e.launched_by_session_id,
-                                        e.root_session_id, stop_reason(e.stop_reason),
-                                        e.session_ended, e.generation))
+        out.append(
+            t.SessionLaunchEnded(
+                sid,
+                e.session_id,
+                e.launched_by_session_id,
+                e.root_session_id,
+                stop_reason(e.stop_reason),
+                e.session_ended,
+                e.generation,
+            )
+        )
     elif kind == "session_metadata":
         m = ev.session_metadata
-        out.append(t.SessionMetadata(sid, m.name, m.agent_preset, m.model, m.permission_mode,
-                                     m.context_window_tokens, m.paused,
-                                     m.agent_preset_display_name, m.retention_class,
-                                     m.retention_source, m.retention_seconds,
-                                     m.retention_unknown))
+        out.append(
+            t.SessionMetadata(
+                sid,
+                m.name,
+                m.agent_preset,
+                m.model,
+                m.permission_mode,
+                m.context_window_tokens,
+                m.paused,
+                m.agent_preset_display_name,
+                m.retention_class,
+                m.retention_source,
+                m.retention_seconds,
+                m.retention_unknown,
+            )
+        )
     elif kind == "error":
         out.append(error_event(sid, ev.error))
     elif kind == "turn_completed":
@@ -237,10 +308,19 @@ def server_event(
         if flushed is not None:
             out.append(flushed)
         c = ev.turn_completed
-        out.append(t.ResultMessage(
-            sid, stop_reason(c.stop_reason), usage(c.usage), c.usage_estimated,
-            c.hit_max_turns, parse_json(c.result_json) if c.result_json else None,
-            c.result_failure or None, stop_plugin=c.stop_plugin, stop_code=c.stop_code))
+        out.append(
+            t.ResultMessage(
+                sid,
+                stop_reason(c.stop_reason),
+                usage(c.usage),
+                c.usage_estimated,
+                c.hit_max_turns,
+                parse_json(c.result_json) if c.result_json else None,
+                c.result_failure or None,
+                stop_plugin=c.stop_plugin,
+                stop_code=c.stop_code,
+            )
+        )
     elif kind == "background_task":
         b = ev.background_task
         state = enum_name(pb.BackgroundTaskEvent.State, b.state, "")
@@ -264,10 +344,19 @@ def server_event(
             snap = t.ResyncSnapshot(
                 list(r.snapshot.commands_in_flight),
                 [turn_queued(sid, q) for q in r.snapshot.queued_turns],
-                list(r.snapshot.open_prompts), r.snapshot.last_seq)
-        out.append(t.ResyncRequired(
-            sid, r.reason, r.turn_in_flight if r.HasField("turn_in_flight") else None,
-            r.running_turn_id, r.turns_completed, snap))
+                list(r.snapshot.open_prompts),
+                r.snapshot.last_seq,
+            )
+        out.append(
+            t.ResyncRequired(
+                sid,
+                r.reason,
+                r.turn_in_flight if r.HasField("turn_in_flight") else None,
+                r.running_turn_id,
+                r.turns_completed,
+                snap,
+            )
+        )
     elif kind == "notice":
         n = ev.notice
         retry = None
@@ -275,8 +364,12 @@ def server_event(
             # The failed attempt's output is superseded by the retry, which
             # streams its response again from message_start.
             assembler.discard()
-            retry = t.ProviderRetry(error_event(sid, n.retry.error), n.retry.attempt,
-                                    n.retry.max_retries, n.retry.delay_ms)
+            retry = t.ProviderRetry(
+                error_event(sid, n.retry.error),
+                n.retry.attempt,
+                n.retry.max_retries,
+                n.retry.delay_ms,
+            )
         out.append(t.Notice(sid, n.message, retry))
     elif kind == "turn_queued":
         out.append(turn_queued(sid, ev.turn_queued))
@@ -294,15 +387,30 @@ def server_event(
 def permission_request(ev: pb.ServerEvent) -> t.PermissionRequest:
     r = ev.permission_request
     return t.PermissionRequest(
-        ev.session_id, r.request_id, r.tool_name, r.summary,
-        [t.GrantOffer(g.key, g.label) for g in r.grants], r.complete, r.reason,
-        r.preview, r.plugin)
+        ev.session_id,
+        r.request_id,
+        r.tool_name,
+        r.summary,
+        [t.GrantOffer(g.key, g.label) for g in r.grants],
+        r.complete,
+        r.reason,
+        r.preview,
+        r.plugin,
+    )
 
 
 def confirmation_request(ev: pb.ServerEvent) -> t.ConfirmationRequest:
     r = ev.confirmation_request
-    return t.ConfirmationRequest(ev.session_id, r.request_id, r.kind, r.title, r.detail,
-                                 list(r.options), r.safe_option, r.command_request_id)
+    return t.ConfirmationRequest(
+        ev.session_id,
+        r.request_id,
+        r.kind,
+        r.title,
+        r.detail,
+        list(r.options),
+        r.safe_option,
+        r.command_request_id,
+    )
 
 
 def plugin_prompt(ev: pb.ServerEvent) -> t.PluginPrompt:

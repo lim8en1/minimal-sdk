@@ -1,6 +1,6 @@
 """Python functions as tools: the model calls them, they run in this process.
 
-    uv run python examples/03_python_tools.py
+uv run python examples/03_python_tools.py
 """
 
 from __future__ import annotations
@@ -38,8 +38,9 @@ async def main() -> None:
     args = parse_args(__doc__)
     agent = AgentDefinition(
         prompt="You answer questions about warehouse costs. Never guess a price or do "
-               "arithmetic in your head: always use the warehouse tools.",
-        toolsets=[warehouse])
+        "arithmetic in your head: always use the warehouse tools.",
+        toolsets=[warehouse],
+    )
     with Sandbox() as project:
         answer = ""
         async for message in query("What do 40 bolts cost?", options(args, project, agent=agent)):

@@ -32,8 +32,19 @@ async def test_every_call_is_answered_whatever_the_tool_returned(fake, options):
     options.toolsets = [Toolset("calc", [awkward])]
     tools = fake.service.sdk_tools
     async with MinimalClient(options):
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c1", "toolset": "calc",
-                                        "tool": "awkward", "input": {}, "session_id": "s"}))
+        await on_fake(
+            fake,
+            tools.push(
+                {
+                    "type": "call",
+                    "call_id": "c1",
+                    "toolset": "calc",
+                    "tool": "awkward",
+                    "input": {},
+                    "session_id": "s",
+                }
+            ),
+        )
         result = await on_fake(fake, tools.wait_result("c1"))
     assert "tuple key" in result["content"] and not result["is_error"]
     assert "display" not in result
@@ -42,8 +53,9 @@ async def test_every_call_is_answered_whatever_the_tool_returned(fake, options):
 @tool(input_schema={"type": "object", "properties": {"q": {"type": "string"}}})
 def explicit(args: dict, call: ToolCall) -> ToolResult:
     """Explicit schema: one dict, plus the call context."""
-    return ToolResult(f"{args['q']}|{call.call_id}|{call.tool_use_id}|{call.toolset}|{call.tool}",
-                      is_error=True)
+    return ToolResult(
+        f"{args['q']}|{call.call_id}|{call.tool_use_id}|{call.toolset}|{call.tool}", is_error=True
+    )
 
 
 @tool
@@ -60,11 +72,26 @@ async def test_explicit_schema_tools_and_error_results_end_to_end(fake, options)
         assert serve["name"] == "calc"
         assert serve["tools"][0]["input_schema"] == explicit.input_schema
         assert serve["tools"][0]["description"].startswith("Explicit schema")
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c1", "toolset": "calc",
-                                        "tool": "explicit", "input": {"q": "hi"},
-                                        "tool_use_id": "tu9", "session_id": "s"}))
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c2", "toolset": "calc",
-                                        "tool": "nothing", "input": {}}))
+        await on_fake(
+            fake,
+            tools.push(
+                {
+                    "type": "call",
+                    "call_id": "c1",
+                    "toolset": "calc",
+                    "tool": "explicit",
+                    "input": {"q": "hi"},
+                    "tool_use_id": "tu9",
+                    "session_id": "s",
+                }
+            ),
+        )
+        await on_fake(
+            fake,
+            tools.push(
+                {"type": "call", "call_id": "c2", "toolset": "calc", "tool": "nothing", "input": {}}
+            ),
+        )
         first = await on_fake(fake, tools.wait_result("c1"))
         second = await on_fake(fake, tools.wait_result("c2"))
     assert first["content"] == "hi|c1|tu9|calc|explicit" and first["is_error"] is True
@@ -104,9 +131,20 @@ async def test_a_failed_rebind_keeps_the_new_subscription(fake, options):
         # Alive, not merely holding the token: no failure, ready, and serving.
         assert host._failure is None and host._ready.is_set()
         assert not host._loop_task.done()
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c9",
-                                        "session_id": session.session_id, "tool_use_id": "tu",
-                                        "toolset": "calc", "tool": "ping", "input": {}}))
+        await on_fake(
+            fake,
+            tools.push(
+                {
+                    "type": "call",
+                    "call_id": "c9",
+                    "session_id": session.session_id,
+                    "tool_use_id": "tu",
+                    "toolset": "calc",
+                    "tool": "ping",
+                    "input": {},
+                }
+            ),
+        )
         result = await on_fake(fake, tools.wait_result("c9"))
         assert result["token"] == "tok2" and result["content"] == "pong"
         tools.fail_bind = lambda session_id: False
@@ -143,8 +181,12 @@ async def test_closing_the_client_waits_for_running_tool_calls(fake, options):
     client = MinimalClient(options)
     await client.connect()
     host = client.tool_host
-    await on_fake(fake, fake.service.sdk_tools.push(
-        {"type": "call", "call_id": "c1", "toolset": "calc", "tool": "long_job", "input": {}}))
+    await on_fake(
+        fake,
+        fake.service.sdk_tools.push(
+            {"type": "call", "call_id": "c1", "toolset": "calc", "tool": "long_job", "input": {}}
+        ),
+    )
     for _ in range(100):
         if host._calls:
             break

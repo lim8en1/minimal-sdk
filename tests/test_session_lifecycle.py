@@ -32,15 +32,23 @@ async def collect(agen):
 
 
 def launch_ended(child: str) -> dict:
-    return {"session_launch_ended": pb.SessionLaunchEndedEvent(
-        session_id=child, launched_by_session_id="s1", root_session_id="s1")}
+    return {
+        "session_launch_ended": pb.SessionLaunchEndedEvent(
+            session_id=child, launched_by_session_id="s1", root_session_id="s1"
+        )
+    }
 
 
 def overflow(*, commands: list[str] = (), prompts: list[str] = ()) -> dict:
-    return {"resync_required": pb.ResyncRequiredEvent(
-        reason="overflow", turn_in_flight=False,
-        snapshot=pb.ResyncSnapshot(commands_in_flight=list(commands),
-                                   open_prompts=list(prompts)))}
+    return {
+        "resync_required": pb.ResyncRequiredEvent(
+            reason="overflow",
+            turn_in_flight=False,
+            snapshot=pb.ResyncSnapshot(
+                commands_in_flight=list(commands), open_prompts=list(prompts)
+            ),
+        )
+    }
 
 
 # --- a continued launched run is attached again ----------------------------------------
@@ -72,8 +80,9 @@ async def test_a_continued_run_is_attached_again_after_it_ended(fake, options):
         for prompt in ("first", "again"):
             await session.query(prompt)
             items = await asyncio.wait_for(collect(session.receive_response()), WAIT)
-            texts += [i.text for i in items
-                      if isinstance(i, AssistantMessage) and i.session_id == "kid"]
+            texts += [
+                i.text for i in items if isinstance(i, AssistantMessage) and i.session_id == "kid"
+            ]
         await session.close("detach")
     assert len(kid_streams) == 2
     assert texts == ["kid run 1", "kid run 2"]
@@ -108,13 +117,18 @@ async def test_include_queued_withdraws_every_queued_turn_of_ours(fake, options)
         stream.auto_turn = False
         first = await stream.recv_kind("chat_turn")
         second = await stream.recv_kind("chat_turn")
-        ids = [await stream.announce_turn(first, start=False),
-               await stream.announce_turn(second, start=False)]
+        ids = [
+            await stream.announce_turn(first, start=False),
+            await stream.announce_turn(second, start=False),
+        ]
         for _ in ids:
             event = await stream.recv_kind("cancel_queued_turn")
             withdrawn.append(event.cancel_queued_turn.turn_id)
-            await stream.send(turn_canceled=pb.TurnCanceledEvent(
-                turn_id=event.cancel_queued_turn.turn_id, removed=True))
+            await stream.send(
+                turn_canceled=pb.TurnCanceledEvent(
+                    turn_id=event.cancel_queued_turn.turn_id, removed=True
+                )
+            )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -180,17 +194,24 @@ async def test_a_switch_whose_result_fell_in_a_gap_fails(fake, options, fast_swi
 
 
 async def test_a_switch_still_in_flight_or_answered_behind_the_notice_succeeds(
-        fake, options, fast_switch_grace):
+    fake, options, fast_switch_grace
+):
     async def script(stream: FakeStream) -> None:
         listed = await stream.recv_kind("set_model")
         await stream.send(**overflow(commands=[listed.set_model.request_id]))
         await asyncio.sleep(0.2)  # well past the grace: it is still listed
-        await stream.send(command_result=pb.CommandResult(
-            request_id=listed.set_model.request_id, status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=listed.set_model.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         behind = await stream.recv_kind("set_model")
         await stream.send(**overflow(commands=[]))
-        await stream.send(command_result=pb.CommandResult(  # queued right behind
-            request_id=behind.set_model.request_id, status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            command_result=pb.CommandResult(  # queued right behind
+                request_id=behind.set_model.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script

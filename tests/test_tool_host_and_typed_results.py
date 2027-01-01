@@ -65,9 +65,20 @@ async def test_a_reconnect_survives_a_server_that_is_still_down(fake, options, m
             await asyncio.sleep(0.02)
         assert host.token == "tok2" and host._failure is None
         assert not host._loop_task.done() and tools.fail_serves == 0
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c9", "session_id": "s1",
-                                        "tool_use_id": "tu", "toolset": "echo",
-                                        "tool": "echo", "input": {"text": "hi"}}))
+        await on_fake(
+            fake,
+            tools.push(
+                {
+                    "type": "call",
+                    "call_id": "c9",
+                    "session_id": "s1",
+                    "tool_use_id": "tu",
+                    "toolset": "echo",
+                    "tool": "echo",
+                    "input": {"text": "hi"},
+                }
+            ),
+        )
         answer = await on_fake(fake, tools.wait_result("c9"))
         assert answer["token"] == "tok2" and answer["content"] == "hi"
 
@@ -94,13 +105,21 @@ def positional_dict(args, /, call: ToolCall) -> str:
     return f"{call.call_id}:{sorted(args)}"
 
 
-@pytest.mark.parametrize(("sdk_tool", "expected"), [
-    (context_first, "c1:7"),
-    (positional_dict, "c1:['x']"),
-])
+@pytest.mark.parametrize(
+    ("sdk_tool", "expected"),
+    [
+        (context_first, "c1:7"),
+        (positional_dict, "c1:['x']"),
+    ],
+)
 async def test_an_explicit_schema_tool_gets_its_dict_whatever_the_order(sdk_tool, expected):
-    message = {"call_id": "c1", "session_id": "s1", "tool_use_id": "tu", "toolset": "t",
-               "input": {"x": 7}}
+    message = {
+        "call_id": "c1",
+        "session_id": "s1",
+        "tool_use_id": "tu",
+        "toolset": "t",
+        "input": {"x": 7},
+    }
     assert await ToolHost._invoke(None, sdk_tool, message) == expected  # type: ignore[arg-type]
 
 
@@ -118,12 +137,15 @@ def test_a_null_sdk_tools_slice_is_no_rules():
     AgentDefinition(prompt="p", plugins=[{"sdk-tools": None}]).render("n")
 
 
-@pytest.mark.parametrize(("slice_", "ok"), [
-    ({"toolsets": {"calc": "allow"}, "tools": {"sdk__calc__add": "deny"}}, True),
-    ({"toolsets": {"calc": "maybe"}}, False),
-    ({"tools": {"sdk__calc__add": "Allow"}}, False),
-    ({"tools": {"sdk__calc__add": None}}, False),
-])
+@pytest.mark.parametrize(
+    ("slice_", "ok"),
+    [
+        ({"toolsets": {"calc": "allow"}, "tools": {"sdk__calc__add": "deny"}}, True),
+        ({"toolsets": {"calc": "maybe"}}, False),
+        ({"tools": {"sdk__calc__add": "Allow"}}, False),
+        ({"tools": {"sdk__calc__add": None}}, False),
+    ],
+)
 def test_permission_modes_are_the_servers(slice_, ok):
     agent = AgentDefinition(prompt="p", plugins=[{"sdk-tools": slice_}])
     if ok:
@@ -167,11 +189,11 @@ def _failing_script(stream_result: dict):
         await stream.recv_kind("chat_turn")
         await stream.send(**turn_completed(**stream_result))
         await stream.drain()
+
     return script
 
 
-async def test_query_closes_the_response_before_the_session(fake, options, tmp_path,
-                                                            monkeypatch):
+async def test_query_closes_the_response_before_the_session(fake, options, tmp_path, monkeypatch):
     monkeypatch.setenv("MINIMAL_CONFIG_DIR", str(tmp_path))
     order: list[str] = []
     real_response, real_close = Session.receive_response, Session.close
@@ -183,6 +205,7 @@ async def test_query_closes_the_response_before_the_session(fake, options, tmp_p
                     yield message
             finally:
                 order.append("response closed")
+
         return tracked()
 
     async def close(self, *args, **kwargs):
@@ -227,6 +250,7 @@ async def test_a_cleanup_failure_never_hides_the_callers_error(fake, options, mo
         await stream.drain()
 
     fake.service.scripts["s1"] = script
+
     async def consume() -> None:
         async with contextlib.aclosing(query("x", options)) as stream:
             async for _ in stream:

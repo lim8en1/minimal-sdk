@@ -53,13 +53,19 @@ def Idle() -> pb.ServerEvent:
 
 
 def TaskStarted(tool_use_id: str = "call-1") -> pb.ServerEvent:
-    return pb.ServerEvent(background_task=pb.BackgroundTaskEvent(
-        tool_use_id=tool_use_id, state=pb.BackgroundTaskEvent.STARTED))
+    return pb.ServerEvent(
+        background_task=pb.BackgroundTaskEvent(
+            tool_use_id=tool_use_id, state=pb.BackgroundTaskEvent.STARTED
+        )
+    )
 
 
 def TaskEnded(tool_use_id: str = "call-1") -> pb.ServerEvent:
-    return pb.ServerEvent(background_task=pb.BackgroundTaskEvent(
-        tool_use_id=tool_use_id, state=pb.BackgroundTaskEvent.COMPLETED))
+    return pb.ServerEvent(
+        background_task=pb.BackgroundTaskEvent(
+            tool_use_id=tool_use_id, state=pb.BackgroundTaskEvent.COMPLETED
+        )
+    )
 
 
 def Launched(id: str, by: str, owned: bool = True) -> pb.ServerEvent:
@@ -86,8 +92,9 @@ def Resync(reason: str) -> pb.ServerEvent:
     return event
 
 
-def Gap(turn_in_flight: bool, running: int = 0,
-        queued: list[tuple[int, str]] | None = None) -> pb.ServerEvent:
+def Gap(
+    turn_in_flight: bool, running: int = 0, queued: list[tuple[int, str]] | None = None
+) -> pb.ServerEvent:
     event = Resync("overflow")
     resync = event.resync_required
     resync.turn_in_flight = turn_in_flight

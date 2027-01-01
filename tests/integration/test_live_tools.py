@@ -59,7 +59,8 @@ async def test_model_calls_a_python_tool(live, arena, provider, monkeypatch):
     finished = [e for e in executions if not e.started]
     assert finished and finished[0].is_error is False
     assert [i.text for i in items if isinstance(i, AssistantMessage) and i.text] == [
-        "The sum is 5."]
+        "The sum is 5."
+    ]
     assert isinstance(items[-1], ResultMessage) and not items[-1].is_error
 
     # the model was offered the tool, and got the Python function's result back

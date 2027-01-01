@@ -125,7 +125,9 @@ class Stop:
     def budget_exceeded(self) -> bool:
         """A run or group budget was reached (or could not be checked: fails closed)."""
         return self.plugin == "cost-tracker" and self.code.split("_unchecked")[0] in (
-            "run_budget", "group_budget")
+            "run_budget",
+            "group_budget",
+        )
 
     @property
     def looping(self) -> bool:
@@ -420,10 +422,28 @@ class SessionEndedEvent:
     session_id: str
 
 
-Message = (AssistantMessage | ResultMessage | StreamEvent | ToolExecution | ToolOutput |
-    SessionMetadata | SessionLaunched | SessionLaunchEnded | BackgroundTask | ErrorEvent |
-    Notice | CommandResult | TurnQueued | TurnStarted | TurnCanceled | Compaction |
-    SessionRewound | ResyncRequired | SessionIdle | SessionEndedEvent)
+Message = (
+    AssistantMessage
+    | ResultMessage
+    | StreamEvent
+    | ToolExecution
+    | ToolOutput
+    | SessionMetadata
+    | SessionLaunched
+    | SessionLaunchEnded
+    | BackgroundTask
+    | ErrorEvent
+    | Notice
+    | CommandResult
+    | TurnQueued
+    | TurnStarted
+    | TurnCanceled
+    | Compaction
+    | SessionRewound
+    | ResyncRequired
+    | SessionIdle
+    | SessionEndedEvent
+)
 
 
 # --- Server requests and callbacks ----------------------------------------
@@ -580,8 +600,9 @@ class Options:
     # as JSON) or a JSON object as text, e.g. {"cost-tracker": {"max_usd": 5}}.
     plugin_options: dict[str, Any] = field(default_factory=dict)
     # permissions and prompts
-    permission_mode: (PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"]
-                      | None) = None
+    permission_mode: (
+        PermissionMode | Literal["allow-only", "allow_only", "normal", "bypass"] | None
+    ) = None
     can_use_tool: CanUseTool | None = None
     on_confirmation: OnConfirmation | None = None
     on_prompt: OnPrompt | None = None
@@ -593,17 +614,55 @@ class Options:
 
 
 __all__ = [
-    "TextBlock", "ThinkingBlock", "ToolUseBlock", "ToolResultBlock", "ContentBlock",
-    "Usage", "AssistantMessage", "UserMessage", "StoredMessage", "MessagePage", "ResultMessage",
-    "StreamEvent", "ToolExecution", "ToolOutput", "SessionMetadata", "SessionLaunched",
-    "SessionLaunchEnded", "ResyncSnapshot",
-    "BackgroundTask", "ErrorEvent", "Notice", "CommandResult", "TurnQueued", "TurnStarted",
-    "TurnCanceled", "Compaction", "SessionRewound", "ResyncRequired", "SessionIdle",
+    "TextBlock",
+    "ThinkingBlock",
+    "ToolUseBlock",
+    "ToolResultBlock",
+    "ContentBlock",
+    "Usage",
+    "AssistantMessage",
+    "UserMessage",
+    "StoredMessage",
+    "MessagePage",
+    "ResultMessage",
+    "StreamEvent",
+    "ToolExecution",
+    "ToolOutput",
+    "SessionMetadata",
+    "SessionLaunched",
+    "SessionLaunchEnded",
+    "ResyncSnapshot",
+    "BackgroundTask",
+    "ErrorEvent",
+    "Notice",
+    "CommandResult",
+    "TurnQueued",
+    "TurnStarted",
+    "TurnCanceled",
+    "Compaction",
+    "SessionRewound",
+    "ResyncRequired",
+    "SessionIdle",
     "ProviderRetry",
-    "SessionEndedEvent", "Message", "GrantOffer", "PermissionRequest", "PermissionAllow",
-    "PermissionDeny", "PermissionResult", "ConfirmationRequest", "PluginPrompt",
-    "PromptAnswer", "PromptDismissed", "PermissionMode", "Options", "Stop", "MemberStatus",
-    "UnitStatus", "GroupInfo", "CostTotals", "TrustStatus",
+    "SessionEndedEvent",
+    "Message",
+    "GrantOffer",
+    "PermissionRequest",
+    "PermissionAllow",
+    "PermissionDeny",
+    "PermissionResult",
+    "ConfirmationRequest",
+    "PluginPrompt",
+    "PromptAnswer",
+    "PromptDismissed",
+    "PermissionMode",
+    "Options",
+    "Stop",
+    "MemberStatus",
+    "UnitStatus",
+    "GroupInfo",
+    "CostTotals",
+    "TrustStatus",
 ]
 
 
@@ -625,7 +684,7 @@ class MemberStatus:
     agent_preset_display_name: str = ""
     model: str = ""
     live_state: str = "unspecified"  # not_live | idle | running | waiting | ended
-    pending_prompt_kind: str = ""     # with live_state "waiting"
+    pending_prompt_kind: str = ""  # with live_state "waiting"
     pending_prompt_request_id: str = ""
     paused: bool = False
     opened_at_unix_ms: int = 0

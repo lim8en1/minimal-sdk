@@ -109,8 +109,7 @@ async def test_an_old_listener_is_judged_by_the_raw_connect(short_dir):
     try:
         reached = _transport.socket_file_id(sock)
         with pytest.raises(ServerUnavailable, match="did not finish shutting down"):
-            await _transport.wait_for_next_server(f"unix://{sock}", time.monotonic() + 0.4,
-                                                  reached)
+            await _transport.wait_for_next_server(f"unix://{sock}", time.monotonic() + 0.4, reached)
     finally:
         listener.close()
     # Once it stops accepting, it is gone at once.
@@ -158,8 +157,9 @@ async def test_the_lock_wait_and_the_spawn_share_one_budget(short_dir, monkeypat
     loop.call_later(0.8, os.close, holder)  # released after the budget is spent
     start = time.monotonic()
     with pytest.raises(ServerUnavailable, match="did not finish"):
-        await _transport.ensure_server(f"unix://{sock}", server_bin="/bin/sh",
-                                       deadline=time.monotonic() + 0.5)
+        await _transport.ensure_server(
+            f"unix://{sock}", server_bin="/bin/sh", deadline=time.monotonic() + 0.5
+        )
     assert time.monotonic() - start < 0.75
     assert spawned == []
 
@@ -187,8 +187,9 @@ def test_a_plugins_options_are_an_object_never_null():
     with pytest.raises(TypeError, match="remove a key"):
         _encode_options({"cost-tracker": None})
     # Removing a key is a null inside the object -- what the server merges.
-    assert json.loads(_encode_options({"cost-tracker": {"max_usd": None}})["cost-tracker"]) \
-        == {"max_usd": None}
+    assert json.loads(_encode_options({"cost-tracker": {"max_usd": None}})["cost-tracker"]) == {
+        "max_usd": None
+    }
 
 
 # --- the spawn log -------------------------------------------------------------------------------
@@ -196,11 +197,13 @@ def test_a_plugins_options_are_an_object_never_null():
 
 def test_the_log_tail_follows_the_cpp_markers_and_drops_noise(tmp_path):
     log = tmp_path / "log"
-    log.write_text("[info] loading plugins\n"
-                   "[warning] a slow provider\n"
-                   "minimal-server: startup aborted: providers.json: bad JSON\n"
-                   "plain line\n"
-                   "failed to exec /opt/helper\n")
+    log.write_text(
+        "[info] loading plugins\n"
+        "[warning] a slow provider\n"
+        "minimal-server: startup aborted: providers.json: bad JSON\n"
+        "plain line\n"
+        "failed to exec /opt/helper\n"
+    )
     tail = _transport._log_tail(log, 0)
     assert tail.splitlines() == [
         "minimal-server: startup aborted: providers.json: bad JSON",

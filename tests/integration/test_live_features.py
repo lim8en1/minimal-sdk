@@ -41,7 +41,7 @@ async def test_watch_reads_everything_and_promote_takes_over(live, provider):
         await collect(session.receive_response())
 
         seen = []
-        async for item in watched.receive_messages():   # A's turn, read-only
+        async for item in watched.receive_messages():  # A's turn, read-only
             if isinstance(item, AssistantMessage) and item.text:
                 seen.append(item.text)
             if isinstance(item, ResultMessage):
@@ -54,35 +54,37 @@ async def test_watch_reads_everything_and_promote_takes_over(live, provider):
         await watched.query("now me")
         mine = await collect(watched.receive_response())
         assert [i.text for i in mine if isinstance(i, AssistantMessage) and i.text] == [
-            "driven by the watcher"]
-        await watched.close()          # detaches: an observer-turned-guest stops nothing
+            "driven by the watcher"
+        ]
+        await watched.close()  # detaches: an observer-turned-guest stops nothing
         # Still live, so A drives on: the watcher's close ended nothing.
         await session.query("still there?")
         again = await collect(session.receive_response())
-        assert [i.text for i in again if isinstance(i, AssistantMessage) and i.text] == [
-            "A again"]
+        assert [i.text for i in again if isinstance(i, AssistantMessage) and i.text] == ["A again"]
         await session.close("detach")
 
 
-async def test_unit_status_shows_a_child_waiting_on_a_prompt(live, arena, provider,
-                                                            monkeypatch):
+async def test_unit_status_shows_a_child_waiting_on_a_prompt(live, arena, provider, monkeypatch):
     monkeypatch.setenv("MINIMAL_CONFIG_DIR", str(arena.config))
     child = AgentDefinition(prompt="Ask the user.", tools=["ask_user"])
     child_name = child.install()
-    provider.script.extend([
-        [("spawn_subagent", {"agent_preset": child_name, "task": "ask"})],
-        [("ask_user", ASK)],
-        "child done",
-        "parent done",
-    ])
+    provider.script.extend(
+        [
+            [("spawn_subagent", {"agent_preset": child_name, "task": "ask"})],
+            [("ask_user", ASK)],
+            "child done",
+            "parent done",
+        ]
+    )
     release = asyncio.Event()
 
     async def on_prompt(prompt):
         await release.wait()  # hold the child in WAITING while we look
         return PromptDismissed
 
-    live.agent = AgentDefinition(prompt="Delegate.", tools=["spawn_subagent"],
-                                 subagents=[child_name])
+    live.agent = AgentDefinition(
+        prompt="Delegate.", tools=["spawn_subagent"], subagents=[child_name]
+    )
     live.can_use_tool = lambda request: PermissionAllow()
     live.on_prompt = on_prompt
 
@@ -90,6 +92,7 @@ async def test_unit_status_shows_a_child_waiting_on_a_prompt(live, arena, provid
         session = await client.create_session()
         await session.query("go")
         reader = asyncio.create_task(collect(session.receive_response()))
+
         async def first_waiting():
             # The child's ask_user prompt, not the parent briefly parked on
             # its spawn_subagent permission prompt (answered by can_use_tool).
@@ -113,10 +116,15 @@ async def test_groups_round_trip_and_a_group_budget_stops_a_run(live, provider):
     provider.script.extend(["never reached"])
     async with MinimalClient(live) as client:
         group, created = await client.groups.create(
-            "budget-test", title="Budget test", budget_usd=0.000001, cwd=live.cwd,
-            idempotency_key="k1")
-        again, created_again = await client.groups.create("other", idempotency_key="k1",
-                                                          cwd=live.cwd)
+            "budget-test",
+            title="Budget test",
+            budget_usd=0.000001,
+            cwd=live.cwd,
+            idempotency_key="k1",
+        )
+        again, created_again = await client.groups.create(
+            "other", idempotency_key="k1", cwd=live.cwd
+        )
         assert created and not created_again and again.group_id == group.group_id
         assert group.plugin_options["cost-tracker"]["group_max_usd"] == 0.000001
         assert (await client.groups.get(group.group_id)).title == "Budget test"
@@ -184,8 +192,14 @@ async def test_run_options_reach_the_server(live, provider):
     provider.script.extend(["nested"])
     async with MinimalClient(live) as client:
         parent = await client.create_session()
-        options = Options(server=live.server, autospawn=False, cwd=live.cwd,
-                          launched_by=parent.session_id, retention="keep", budget_usd=5)
+        options = Options(
+            server=live.server,
+            autospawn=False,
+            cwd=live.cwd,
+            launched_by=parent.session_id,
+            retention="keep",
+            budget_usd=5,
+        )
         child = await client.create_session(options)
         info = await client.get_session(child.session_id)
         assert info.launched_by_session_id == parent.session_id

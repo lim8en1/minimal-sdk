@@ -16,21 +16,35 @@ from minimal_sdk import (
 
 # --- rendering and installing -------------------------------------------------------------
 def test_presets_are_utf8_escaped_and_guarded(tmp_path):
-    agent = AgentDefinition(prompt="Réponds en français — merci ✓",
-                            extra={"odd: key\nwith newline": 1, "steps": 20})
+    agent = AgentDefinition(
+        prompt="Réponds en français — merci ✓", extra={"odd: key\nwith newline": 1, "steps": 20}
+    )
     # Installed by a process whose locale encoding is ASCII: the locale is
     # read at interpreter start, so setting LC_ALL in this process tested
     # nothing. A write that relied on it fails there.
-    env = {**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
-           "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "utf-8"}
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONIOENCODING": "utf-8",
+    }
     # The command itself stays ASCII (\u escapes): under the C locale Linux
     # decodes argv as ASCII, so a non-ASCII -c argument never reaches Python.
-    code = ("import sys; from minimal_sdk import AgentDefinition as A; "
-            f"print(A(prompt={agent.prompt!a}, "
-            f"extra={agent.extra!a}).install(sys.argv[1]))")
+    code = (
+        "import sys; from minimal_sdk import AgentDefinition as A; "
+        f"print(A(prompt={agent.prompt!a}, "
+        f"extra={agent.extra!a}).install(sys.argv[1]))"
+    )
     assert code.isascii()
-    run = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env,
-                         capture_output=True, text=True, encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     assert run.returncode == 0, run.stderr
     name = run.stdout.strip()
     assert name == agent.preset_name()
@@ -66,8 +80,9 @@ def test_a_tool_no_bundled_plugin_registers_names_the_plugins_form():
 
 
 def test_a_whole_plugin_wins_over_single_tools_and_slices_merge():
-    agent = AgentDefinition(prompt="p", tools=["read"],
-                            plugins=["tools-fs", {"tools-bash": {"default": "ask"}}])
+    agent = AgentDefinition(
+        prompt="p", tools=["read"], plugins=["tools-fs", {"tools-bash": {"default": "ask"}}]
+    )
     assert agent.plugin_entries() == {
         "tools-fs": {},
         "tools-bash": {"permissions": {"default": "ask"}},
@@ -75,8 +90,10 @@ def test_a_whole_plugin_wins_over_single_tools_and_slices_merge():
 
 
 def test_the_plugins_map_is_taken_as_written_and_checked():
-    entries = {"tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}},
-               "tool-ask": None}
+    entries = {
+        "tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}},
+        "tool-ask": None,
+    }
     assert AgentDefinition(prompt="p", plugins=entries).plugin_entries() == {
         "tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}},
         "tool-ask": {},
@@ -84,13 +101,17 @@ def test_the_plugins_map_is_taken_as_written_and_checked():
     with pytest.raises(ValueError, match="unknown field"):
         AgentDefinition(prompt="p", plugins={"tools-fs": {"tools": ["read"]}}).plugin_entries()
     with pytest.raises(ValueError, match="'\\*'"):
-        AgentDefinition(prompt="p", plugins={"tools-fs": {"enabled_tools": ["*"]}}
-                        ).plugin_entries()
+        AgentDefinition(prompt="p", plugins={"tools-fs": {"enabled_tools": ["*"]}}).plugin_entries()
 
 
 def test_sources_subagents_and_nodes_are_plugin_options():
-    agent = AgentDefinition(prompt="p", toolsets=["calc"], mcp_servers=["github"],
-                            subagents=["explore"], input_schema={"type": "object"})
+    agent = AgentDefinition(
+        prompt="p",
+        toolsets=["calc"],
+        mcp_servers=["github"],
+        subagents=["explore"],
+        input_schema={"type": "object"},
+    )
     assert agent.plugin_entries() == {
         "sdk-tools": {"options": {"toolsets": ["calc"]}},
         "mcp": {"options": {"servers": ["github"]}},
@@ -105,9 +126,16 @@ def test_sources_subagents_and_nodes_are_plugin_options():
 
 
 def test_tool_config_from_1_2_becomes_options():
-    agent = AgentDefinition(prompt="p", tools=["spawn_subagent"],
-                            extra={"tool_config": {"subagents": {"allowed": ["explore"]},
-                                                   "tools-python": {"packages": ["rich"]}}})
+    agent = AgentDefinition(
+        prompt="p",
+        tools=["spawn_subagent"],
+        extra={
+            "tool_config": {
+                "subagents": {"allowed": ["explore"]},
+                "tools-python": {"packages": ["rich"]},
+            }
+        },
+    )
     assert agent.plugin_entries() == {
         "subagents": {"enabled_tools": ["spawn_subagent"], "options": {"allowed": ["explore"]}},
         # An entry made for the settings alone offers none of the plugin's tools.

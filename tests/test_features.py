@@ -54,8 +54,9 @@ async def test_a_watched_session_is_read_only_until_promoted(fake, options):
         await watched.promote()
         assert not watched.observing
         await watched.close()  # promoted: a guest, so the default detaches
-    attaches = [e.attach.mode for e in fake.service.client_events
-                if e.WhichOneof("payload") == "attach"]
+    attaches = [
+        e.attach.mode for e in fake.service.client_events if e.WhichOneof("payload") == "attach"
+    ]
     assert attaches == [pb.Attach.OBSERVER, pb.Attach.DRIVER]
     assert answered == []  # an observer answers nothing
     assert fake.service.ends("live-1") == [pb.EndSession.DETACH]
@@ -74,12 +75,19 @@ async def test_closing_an_observer_always_detaches(fake, options):
 async def test_set_model_waits_for_its_result(fake, options):
     async def script(stream: FakeStream) -> None:
         ok = await stream.recv_kind("set_model")
-        await stream.send(command_result=pb.CommandResult(
-            request_id=ok.set_model.request_id, status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=ok.set_model.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         bad = await stream.recv_kind("set_agent_preset")
-        await stream.send(command_result=pb.CommandResult(
-            request_id=bad.set_agent_preset.request_id, status=pb.COMMAND_STATUS_ERROR,
-            message="unknown preset 'nope'"))
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=bad.set_agent_preset.request_id,
+                status=pb.COMMAND_STATUS_ERROR,
+                message="unknown preset 'nope'",
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -102,11 +110,16 @@ async def test_run_options_and_budget_are_sent(fake, options):
         session = await client.create_session()
         await session.close("detach")
     request = fake.service.create_requests[-1]
-    assert json.loads(request.plugin_options["cost-tracker"]) == {"group_max_usd": 9,
-                                                                  "max_usd": 2.5}
+    assert json.loads(request.plugin_options["cost-tracker"]) == {
+        "group_max_usd": 9,
+        "max_usd": 2.5,
+    }
     assert request.plugin_options["other"] == '{"a": 1}'
     assert (request.group, request.retention_class, request.launched_by_session_id) == (
-        "new:batch", "keep", "parent-1")
+        "new:batch",
+        "keep",
+        "parent-1",
+    )
     assert request.origin == pb.SESSION_ORIGIN_HEADLESS
 
 
@@ -127,14 +140,26 @@ def _status(sid, state, **kw):
 async def test_watch_status_applies_snapshots_deltas_and_resyncs(fake, options):
     running, waiting = pb.SESSION_LIVE_STATE_RUNNING, pb.SESSION_LIVE_STATE_WAITING
     fake.service.status_events = [
-        pb.SessionStatusEvent(snapshot=pb.SessionStatusSnapshot(members=[
-            _status("root", running), _status("kid", running, depth=1)])),
-        pb.SessionStatusEvent(status=_status("kid", waiting, depth=1,
-                                             pending_prompt_kind="ask",
-                                             pending_prompt_request_id="prompt-1")),
+        pb.SessionStatusEvent(
+            snapshot=pb.SessionStatusSnapshot(
+                members=[_status("root", running), _status("kid", running, depth=1)]
+            )
+        ),
+        pb.SessionStatusEvent(
+            status=_status(
+                "kid",
+                waiting,
+                depth=1,
+                pending_prompt_kind="ask",
+                pending_prompt_request_id="prompt-1",
+            )
+        ),
         pb.SessionStatusEvent(resync=pb.SessionStatusResync(reason="overflow")),
-        pb.SessionStatusEvent(snapshot=pb.SessionStatusSnapshot(members=[
-            _status("root", running), _status("kid", waiting, depth=1)])),
+        pb.SessionStatusEvent(
+            snapshot=pb.SessionStatusSnapshot(
+                members=[_status("root", running), _status("kid", waiting, depth=1)]
+            )
+        ),
         pb.SessionStatusEvent(status=pb.SessionStatus(session_id="kid", removed=True)),
     ]
     async with MinimalClient(options) as client:
@@ -142,7 +167,11 @@ async def test_watch_status_applies_snapshots_deltas_and_resyncs(fake, options):
         with pytest.raises(ValueError, match="exactly one"):
             await collect(client.watch_status())
     assert [sorted(m.session_id for m in s.members) for s in seen] == [
-        ["kid", "root"], ["kid", "root"], ["kid", "root"], ["root"]]  # no yield on the resync
+        ["kid", "root"],
+        ["kid", "root"],
+        ["kid", "root"],
+        ["root"],
+    ]  # no yield on the resync
     kid = seen[1].get("kid")
     assert kid.live_state == "waiting" and kid.pending_prompt_kind == "ask"
     assert seen[1].waiting() == [kid] and seen[0].running()
@@ -173,8 +202,13 @@ def test_stop_codes():
     assert Stop("cost-tracker", "group_budget_unchecked").budget_exceeded
     assert Stop("repetition-guard", "repeated_round").looping
     assert not Stop("repetition-guard", "repeated_round").budget_exceeded
-    result = ResultMessage("s", "guarded", None, stop_plugin="cost-tracker",  # type: ignore[arg-type]
-                           stop_code="run_budget")
+    result = ResultMessage(
+        "s",
+        "guarded",
+        None,
+        stop_plugin="cost-tracker",  # type: ignore[arg-type]
+        stop_code="run_budget",
+    )
     assert str(result.stop) == "cost-tracker.run_budget"
     assert ResultMessage("s", "end_turn", None).stop is None  # type: ignore[arg-type]
 
@@ -200,14 +234,19 @@ def test_output_types_build_and_convert():
     assert order == Order("o1", [Part("a", 2)])
     with pytest.raises(TypeError):
         output_schema_for(int)
-    text = AgentDefinition(prompt="p", output_schema=schema, input_schema={"type": "object"},
-                           extra={"tool_config": {"subagents": {"allowed": ["x"]}}}).render("n")
+    text = AgentDefinition(
+        prompt="p",
+        output_schema=schema,
+        input_schema={"type": "object"},
+        extra={"tool_config": {"subagents": {"allowed": ["x"]}}},
+    ).render("n")
     front = dict(line.split(": ", 1) for line in text.split("\n---\n")[0].splitlines()[1:])
     plugins = json.loads(front['"plugins"'])
     assert '"tool_config"' not in front  # 1.2's spelling becomes the plugins' options
     assert plugins["subagents"] == {"enabled_tools": [], "options": {"allowed": ["x"]}}
-    assert plugins["node"] == {"options": {"input_schema": {"type": "object"},
-                                           "output_schema": schema}}
+    assert plugins["node"] == {
+        "options": {"input_schema": {"type": "object"}, "output_schema": schema}
+    }
     assert json.loads(front['"tool_choice"']) == "final"
 
 
@@ -246,4 +285,5 @@ async def test_a_fork_gets_the_requested_retention(fake, options):
         assert fork.info.retention_class == "scratch"
         await fork.close("detach")
     assert [(r.session_id, r.retention_class) for r in fake.service.update_requests] == [
-        (fork.session_id, "scratch")]
+        (fork.session_id, "scratch")
+    ]

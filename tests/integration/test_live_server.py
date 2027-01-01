@@ -36,8 +36,10 @@ async def test_query_end_to_end(live, provider):
     assert result.stop_reason == "end_turn" and not result.is_error
     assert any(isinstance(i, SessionMetadata) and i.model == "local/m" for i in items)
     # the prompt reached the provider
-    assert provider.requests[-1]["messages"][-1]["content"] in ("hi", [{"type": "text",
-                                                                         "text": "hi"}])
+    assert provider.requests[-1]["messages"][-1]["content"] in (
+        "hi",
+        [{"type": "text", "text": "hi"}],
+    )
 
 
 async def test_session_turns_history_resume_fork(live, provider):
@@ -94,8 +96,9 @@ def test_query_sync_end_to_end(live, provider):
 
 
 def _servers_listening_on(socket_path) -> list[int]:
-    found = subprocess.run(["pgrep", "-f", f"minimal-server --listen {socket_path}"],
-                           capture_output=True, text=True)
+    found = subprocess.run(
+        ["pgrep", "-f", f"minimal-server --listen {socket_path}"], capture_output=True, text=True
+    )
     return [int(pid) for pid in found.stdout.split()]
 
 

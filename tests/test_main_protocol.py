@@ -19,15 +19,28 @@ async def collect(agen):
 
 
 def confirmation(request_id: str, command: str = "") -> dict:
-    return {"confirmation_request": pb.ConfirmationRequest(
-        request_id=request_id, kind="command_confirmation", title=request_id,
-        options=["yes", "no"], safe_option="no", command_request_id=command)}
+    return {
+        "confirmation_request": pb.ConfirmationRequest(
+            request_id=request_id,
+            kind="command_confirmation",
+            title=request_id,
+            options=["yes", "no"],
+            safe_option="no",
+            command_request_id=command,
+        )
+    }
 
 
 def launch_ended(child: str, generation: int, *, session_ended: bool = False) -> dict:
-    return {"session_launch_ended": pb.SessionLaunchEndedEvent(
-        session_id=child, launched_by_session_id="s1", root_session_id="s1",
-        session_ended=session_ended, generation=generation)}
+    return {
+        "session_launch_ended": pb.SessionLaunchEndedEvent(
+            session_id=child,
+            launched_by_session_id="s1",
+            root_session_id="s1",
+            session_ended=session_ended,
+            generation=generation,
+        )
+    }
 
 
 # --- confirmations name their command ----------------------------------------------------
@@ -43,10 +56,12 @@ async def test_a_confirmation_for_another_clients_command_is_not_answered(fake, 
         mine = (await stream.recv_kind("command")).command.request_id
         await stream.send(**confirmation("c-theirs", command="cmd-of-another-client"))
         await stream.send(**confirmation("c-mine", command=mine))
-        answered.append((await stream.recv_kind("confirmation_response"))
-                        .confirmation_response.request_id)
-        await stream.send(command_result=pb.CommandResult(request_id=mine,
-                                                          status=pb.COMMAND_STATUS_OK))
+        answered.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.request_id
+        )
+        await stream.send(
+            command_result=pb.CommandResult(request_id=mine, status=pb.COMMAND_STATUS_OK)
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -71,10 +86,12 @@ async def test_our_commands_confirmation_is_answered_during_another_clients_turn
         await stream.send(turn_started=pb.TurnStartedEvent(turn_id=7))
         mine = (await stream.recv_kind("command")).command.request_id
         await stream.send(**confirmation("c-mine", command=mine))
-        answered.append((await stream.recv_kind("confirmation_response"))
-                        .confirmation_response.chosen_option)
-        await stream.send(command_result=pb.CommandResult(request_id=mine,
-                                                          status=pb.COMMAND_STATUS_OK))
+        answered.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.chosen_option
+        )
+        await stream.send(
+            command_result=pb.CommandResult(request_id=mine, status=pb.COMMAND_STATUS_OK)
+        )
         await stream.send(**turn_completed())  # the other client's turn ends
         await stream.drain()
 
@@ -97,10 +114,12 @@ async def test_a_confirmation_naming_no_command_keeps_the_scope_rule(fake, optio
     async def script(stream: FakeStream) -> None:
         mine = (await stream.recv_kind("command")).command.request_id
         await stream.send(**confirmation("c-old"))
-        answered.append((await stream.recv_kind("confirmation_response"))
-                        .confirmation_response.request_id)
-        await stream.send(command_result=pb.CommandResult(request_id=mine,
-                                                          status=pb.COMMAND_STATUS_OK))
+        answered.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.request_id
+        )
+        await stream.send(
+            command_result=pb.CommandResult(request_id=mine, status=pb.COMMAND_STATUS_OK)
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -125,8 +144,9 @@ async def test_a_launched_run_answers_only_confirmations_that_are_ours(fake, opt
     async def kid(stream: FakeStream) -> None:
         await stream.send(**confirmation("k-theirs", command="cmd-of-another-client"))
         await stream.send(**confirmation("k-plain"))
-        kid_answers.append((await stream.recv_kind("confirmation_response"))
-                           .confirmation_response.request_id)
+        kid_answers.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.request_id
+        )
         await stream.send(**turn_completed())
         await stream.drain()
 
@@ -149,6 +169,7 @@ def _kid_script(runs: list[str]):
         await stream.send_all(text_reply(runs[-1]))
         await stream.send(**turn_completed())
         await stream.drain()
+
     return kid
 
 
@@ -191,8 +212,9 @@ async def test_a_launch_heard_again_is_not_followed_again_but_a_continue_is(fake
         for prompt in ("first", "again"):
             await session.query(prompt)
             items = await asyncio.wait_for(collect(session.receive_response()), WAIT)
-            texts += [i.text for i in items
-                      if isinstance(i, AssistantMessage) and i.session_id == "kid"]
+            texts += [
+                i.text for i in items if isinstance(i, AssistantMessage) and i.session_id == "kid"
+            ]
             launches += [i.generation for i in items if isinstance(i, SessionLaunched)]
         await session.close("detach")
     assert runs == ["kid run 1", "kid run 2"]
@@ -256,8 +278,9 @@ async def test_a_continue_heard_while_the_last_launch_closes_is_followed_after(f
         items = await asyncio.wait_for(collect(session.receive_response()), WAIT * 2)
         await session.close("detach")
     assert runs == ["kid run 1", "kid run 2"]
-    assert [i.text for i in items
-            if isinstance(i, AssistantMessage) and i.session_id == "kid"] == runs
+    assert [
+        i.text for i in items if isinstance(i, AssistantMessage) and i.session_id == "kid"
+    ] == runs
 
 
 async def test_without_generations_a_finished_run_is_followed_again(fake, options):

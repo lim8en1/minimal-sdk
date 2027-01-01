@@ -52,8 +52,11 @@ MAX_TOOL_NAME = 64
 
 def _check_name(kind: str, name: str) -> None:
     if not _NAME.fullmatch(name) or "__" in name or name.endswith("_"):
-        raise ValueError(f"invalid {kind} name {name!r}: use [A-Za-z0-9_-], "
-                         "no '__', no trailing '_'")
+        raise ValueError(
+            f"invalid {kind} name {name!r}: use [A-Za-z0-9_-], no '__', no trailing '_'"
+        )
+
+
 RECONNECT_BACKOFF = (0.25, 0.5, 1.0, 2.0, 5.0)
 
 
@@ -95,13 +98,19 @@ class SdkTool:
     dict_param: str | None = None
 
     def wire(self) -> dict[str, Any]:
-        return {"name": self.name, "description": self.description,
-                "input_schema": self.input_schema}
+        return {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": self.input_schema,
+        }
 
 
 def tool(
-    fn: Callable[..., Any] | None = None, *, name: str | None = None,
-    description: str | None = None, input_schema: dict[str, Any] | None = None,
+    fn: Callable[..., Any] | None = None,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    input_schema: dict[str, Any] | None = None,
 ) -> Any:
     """Make a function a tool. Usable bare (`@tool`) or with arguments.
 
@@ -114,8 +123,7 @@ def tool(
 
     def wrap(func: Callable[..., Any]) -> SdkTool:
         hints = typing.get_type_hints(func, include_extras=True)
-        context_param = next((p for p, h in hints.items() if h is ToolCall and p != "return"),
-                             None)
+        context_param = next((p for p, h in hints.items() if h is ToolCall and p != "return"), None)
         dict_param = None
         if input_schema is not None:
             schema, takes_dict = dict(input_schema), True
@@ -124,8 +132,15 @@ def tool(
         else:
             schema, takes_dict = schema_from_signature(func, hints, skip=context_param), False
         doc = inspect.getdoc(func) or ""
-        return SdkTool(name or func.__name__, description or doc, schema, func, takes_dict,
-                       context_param, dict_param)
+        return SdkTool(
+            name or func.__name__,
+            description or doc,
+            schema,
+            func,
+            takes_dict,
+            context_param,
+            dict_param,
+        )
 
     return wrap(fn) if fn is not None else wrap
 
@@ -179,6 +194,7 @@ def _markers(name: str) -> tuple[Any, ...]:
     found = [getattr(typing, name, None)]
     try:
         import typing_extensions
+
         found.append(getattr(typing_extensions, name, None))
     except ImportError:
         pass
@@ -231,8 +247,12 @@ def _type_schema(hint: Any) -> dict[str, Any]:
             if args == ((),):  # tuple[()]: the empty tuple
                 return {**schema, "maxItems": 0}
             # tuple[int, str]: fixed length, one schema per position.
-            return {**schema, "prefixItems": [_type_schema(a) for a in args],
-                    "minItems": len(args), "maxItems": len(args)}
+            return {
+                **schema,
+                "prefixItems": [_type_schema(a) for a in args],
+                "minItems": len(args),
+                "maxItems": len(args),
+            }
         if args and args[0] is not Ellipsis:
             schema["items"] = _type_schema(args[0])
         return schema
@@ -253,9 +273,15 @@ def _type_schema(hint: Any) -> dict[str, Any]:
         # annotations`) keep their Annotated descriptions.
         field_hints = typing.get_type_hints(hint, include_extras=True)
         return _object_schema(
-            [(f.name, field_hints.get(f.name, Any),
-              f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING)
-             for f in dataclasses.fields(hint)])
+            [
+                (
+                    f.name,
+                    field_hints.get(f.name, Any),
+                    f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING,
+                )
+                for f in dataclasses.fields(hint)
+            ]
+        )
     if _is_typeddict(hint):
         th = typing.get_type_hints(hint, include_extras=True)
         # __required_keys__ cannot see Required/NotRequired when annotations
@@ -302,14 +328,17 @@ def _optional(hint: Any) -> bool:
     return get_origin(hint) in (Union, pytypes.UnionType) and type(None) in get_args(hint)
 
 
-def schema_from_signature(func: Callable[..., Any], hints: dict[str, Any],
-                          skip: str | None = None) -> dict[str, Any]:
+def schema_from_signature(
+    func: Callable[..., Any], hints: dict[str, Any], skip: str | None = None
+) -> dict[str, Any]:
     fields = []
     for param in inspect.signature(func).parameters.values():
         if param.kind is param.POSITIONAL_ONLY:
             # The SDK calls a tool with its arguments as keywords.
-            raise TypeError(f"tool {getattr(func, '__name__', func)!r}: parameter "
-                            f"{param.name!r} is positional-only; tools take keyword arguments")
+            raise TypeError(
+                f"tool {getattr(func, '__name__', func)!r}: parameter "
+                f"{param.name!r} is positional-only; tools take keyword arguments"
+            )
         if param.name == skip or param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
         hint = hints.get(param.name, Any)
@@ -339,9 +368,12 @@ def _content_text(content: Any) -> str:
 
 def _answer(token: str | None, call_id: str, result: ToolResult) -> dict[str, Any]:
     """The `result` payload; never raises, whatever the tool returned."""
-    answer: dict[str, Any] = {"token": token, "call_id": call_id,
-                              "content": _content_text(result.content),
-                              "is_error": bool(result.is_error)}
+    answer: dict[str, Any] = {
+        "token": token,
+        "call_id": call_id,
+        "content": _content_text(result.content),
+        "is_error": bool(result.is_error),
+    }
     if result.display is not None:
         try:
             json.dumps(result.display)
@@ -389,11 +421,13 @@ class ToolHost:
             # refusal reads like a (retried) toolset race.
             raise VersionMismatch(
                 f"the server's sdk-tools plugin speaks protocol {spoken}, this SDK speaks "
-                f"{PROTOCOL}: upgrade the older of the two")
+                f"{PROTOCOL}: upgrade the older of the two"
+            )
         self._loop_task = asyncio.create_task(self._run(), name="minimal-tool-host")
         ready = asyncio.create_task(self._ready.wait())
-        done, _ = await asyncio.wait({ready, self._loop_task}, timeout=READY_TIMEOUT,
-                                     return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            {ready, self._loop_task}, timeout=READY_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
+        )
         if ready not in done:
             ready.cancel()
             await self.close()
@@ -436,8 +470,9 @@ class ToolHost:
             raise self._failure  # the server stopped serving these toolsets for good
         self._bound.add(session_id)
         if self.token is not None:
-            await self._client.plugin_call(PLUGIN, "bind",
-                                           {"token": self.token, "session_id": session_id})
+            await self._client.plugin_call(
+                PLUGIN, "bind", {"token": self.token, "session_id": session_id}
+            )
 
     async def unbind(self, session_id: str) -> None:
         if session_id not in self._bound:
@@ -445,8 +480,9 @@ class ToolHost:
         self._bound.discard(session_id)
         if self.token is not None:
             try:
-                await self._client.plugin_call(PLUGIN, "unbind",
-                                               {"token": self.token, "session_id": session_id})
+                await self._client.plugin_call(
+                    PLUGIN, "unbind", {"token": self.token, "session_id": session_id}
+                )
             except Exception as error:  # noqa: BLE001 -- the server forgets it at session end
                 log.info("minimal_sdk: unbinding %s failed: %s", session_id, error)
 
@@ -503,13 +539,15 @@ class ToolHost:
             if message.get("protocol") != PROTOCOL:
                 self._failure = MinimalError(
                     f"the server's sdk-tools plugin speaks protocol {message.get('protocol')}, "
-                    f"this SDK speaks {PROTOCOL}: upgrade the older of the two")
+                    f"this SDK speaks {PROTOCOL}: upgrade the older of the two"
+                )
                 return False  # stop: start() reports the failure
             self.token = message["token"]
             for session_id in list(self._bound):  # after a reconnect
                 try:
-                    await self._client.plugin_call(PLUGIN, "bind",
-                                                   {"token": self.token, "session_id": session_id})
+                    await self._client.plugin_call(
+                        PLUGIN, "bind", {"token": self.token, "session_id": session_id}
+                    )
                 except Exception as error:  # noqa: BLE001
                     log.warning("minimal_sdk: rebinding %s failed: %s", session_id, error)
             self._was_ready = True
@@ -535,6 +573,7 @@ class ToolHost:
             if self._calls.get(call_id) is task:
                 del self._calls[call_id]
             self._cancelled.discard(task)
+
         return forget
 
     async def _serve_call(self, message: dict[str, Any]) -> None:
@@ -543,8 +582,9 @@ class ToolHost:
         toolset = self._toolsets.get(message.get("toolset", ""))
         sdk_tool = toolset.find(message.get("tool", "")) if toolset else None
         if sdk_tool is None:
-            result = ToolResult(f"unknown tool {message.get('toolset')}.{message.get('tool')}",
-                                is_error=True)
+            result = ToolResult(
+                f"unknown tool {message.get('toolset')}.{message.get('tool')}", is_error=True
+            )
         else:
             try:
                 result = _to_result(await self._invoke(sdk_tool, message))
@@ -576,8 +616,12 @@ class ToolHost:
             call_args, kwargs = (), dict(args)
         if sdk_tool.context_param is not None:
             kwargs[sdk_tool.context_param] = ToolCall(
-                message["call_id"], message.get("session_id", ""),
-                message.get("tool_use_id", ""), message.get("toolset", ""), sdk_tool.name)
+                message["call_id"],
+                message.get("session_id", ""),
+                message.get("tool_use_id", ""),
+                message.get("toolset", ""),
+                sdk_tool.name,
+            )
         handler = sdk_tool.handler
         if inspect.iscoroutinefunction(handler):
             return await handler(*call_args, **kwargs)

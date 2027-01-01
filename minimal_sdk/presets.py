@@ -36,23 +36,39 @@ RESERVED_KEYS = frozenset({"name", "hidden", "plugins", "tools", "tool_sources"}
 TOOL_PLUGINS: dict[str, str] = {
     "spawn_subagent": "subagents",
     "bash": "tools-bash",
-    "read": "tools-fs", "write": "tools-fs", "edit": "tools-fs",
-    "grep": "tools-search", "grep_files": "tools-search", "glob": "tools-search",
-    "web_fetch": "tools-web", "web_search": "tools-web",
-    "python_exec": "tools-python", "python_tasks": "tools-python",
-    "python_output": "tools-python", "python_input": "tools-python",
-    "python_interrupt": "tools-python", "python_restart": "tools-python",
-    "memory_read": "memory", "memory_save": "memory", "memory_forget": "memory",
+    "read": "tools-fs",
+    "write": "tools-fs",
+    "edit": "tools-fs",
+    "grep": "tools-search",
+    "grep_files": "tools-search",
+    "glob": "tools-search",
+    "web_fetch": "tools-web",
+    "web_search": "tools-web",
+    "python_exec": "tools-python",
+    "python_tasks": "tools-python",
+    "python_output": "tools-python",
+    "python_input": "tools-python",
+    "python_interrupt": "tools-python",
+    "python_restart": "tools-python",
+    "memory_read": "memory",
+    "memory_save": "memory",
+    "memory_forget": "memory",
     "skill": "skills",
-    "checklist_set": "checklist", "checklist_update": "checklist",
+    "checklist_set": "checklist",
+    "checklist_update": "checklist",
     "checklist_view": "checklist",
-    "message_session": "signals-message", "search_sessions": "signals-message",
-    "schedule_prompt_after": "scheduler", "schedule_prompt_at": "scheduler",
-    "schedule_recurring_prompt": "scheduler", "list_schedules": "scheduler",
+    "message_session": "signals-message",
+    "search_sessions": "signals-message",
+    "schedule_prompt_after": "scheduler",
+    "schedule_prompt_at": "scheduler",
+    "schedule_recurring_prompt": "scheduler",
+    "list_schedules": "scheduler",
     "cancel_schedule": "scheduler",
     "ask_user": "tool-ask",
-    "submit_result": "node", "report_failure": "node",
-    "wait_tasks": "tasks", "wait_task": "tasks",
+    "submit_result": "node",
+    "report_failure": "node",
+    "wait_tasks": "tasks",
+    "wait_task": "tasks",
 }
 # The fields of one `plugins:` entry.
 ENTRY_FIELDS = ("enabled_tools", "permissions", "options")
@@ -117,8 +133,10 @@ class AgentDefinition:
         """The preset's `plugins:` map."""
         clash = RESERVED_KEYS & set(self.extra)
         if clash:
-            raise ValueError(f"AgentDefinition.extra may not set {sorted(clash)}: tools go in "
-                             "AgentDefinition.tools/plugins, tool sources in toolsets/mcp_servers")
+            raise ValueError(
+                f"AgentDefinition.extra may not set {sorted(clash)}: tools go in "
+                "AgentDefinition.tools/plugins, tool sources in toolsets/mcp_servers"
+            )
         entries = _Entries()
         for item in self.tools:
             for tool, rule in _named(item, "tools"):
@@ -126,7 +144,8 @@ class AgentDefinition:
                 if plugin is None:
                     raise ValueError(
                         f"AgentDefinition.tools: no bundled plugin registers {tool!r}; name it "
-                        f"through plugins={{'<plugin>': {{'enabled_tools': [{tool!r}]}}}}")
+                        f"through plugins={{'<plugin>': {{'enabled_tools': [{tool!r}]}}}}"
+                    )
                 entries.offer(plugin, [tool])
                 if rule is not None:
                     entries.permit(plugin, {tool: rule})
@@ -148,8 +167,9 @@ class AgentDefinition:
         tool_config = self.extra.get("tool_config")
         if tool_config is not None:
             if not isinstance(tool_config, dict):
-                raise ValueError("AgentDefinition.extra['tool_config'] must be a map of "
-                                 "{plugin: options}")
+                raise ValueError(
+                    "AgentDefinition.extra['tool_config'] must be a map of {plugin: options}"
+                )
             for plugin, options in tool_config.items():
                 # As `minimal-server --migrate-config` does: an entry made for
                 # the settings alone offers none of the plugin's tools.
@@ -162,8 +182,7 @@ class AgentDefinition:
         if node:
             # A node preset gets submit_result/report_failure without listing
             # them; one with an input contract only offers neither.
-            entries.configure("node", node,
-                              offer=None if self.output_schema is not None else [])
+            entries.configure("node", node, offer=None if self.output_schema is not None else [])
         out = entries.build()
         _check_sdk_tools_slice(out.get("sdk-tools", {}).get("permissions"))
         return out
@@ -277,15 +296,20 @@ class _Entries:
             raise ValueError(f"plugins: {plugin} must be a map of {', '.join(ENTRY_FIELDS)}")
         unknown = set(entry) - set(ENTRY_FIELDS)
         if unknown:
-            raise ValueError(f"plugins: {plugin}: unknown field(s) {sorted(unknown)} "
-                             f"(an entry takes {', '.join(ENTRY_FIELDS)})")
+            raise ValueError(
+                f"plugins: {plugin}: unknown field(s) {sorted(unknown)} "
+                f"(an entry takes {', '.join(ENTRY_FIELDS)})"
+            )
         tools = entry.get("enabled_tools")
-        if tools is not None and (not isinstance(tools, list)
-                                  or not all(isinstance(t, str) for t in tools)):
+        if tools is not None and (
+            not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)
+        ):
             raise ValueError(f"plugins: {plugin}: enabled_tools must be a list of tool names")
         if tools is not None and "*" in tools:
-            raise ValueError(f"plugins: {plugin}: '*' is not a tool name -- leave "
-                             "enabled_tools out for all of the plugin's tools")
+            raise ValueError(
+                f"plugins: {plugin}: '*' is not a tool name -- leave "
+                "enabled_tools out for all of the plugin's tools"
+            )
         self.offer(plugin, tools)
         if entry.get("permissions") is not None:
             self.permit(plugin, entry["permissions"])
@@ -314,8 +338,10 @@ def _no_comment_keys(value: Any, where: str) -> None:
     if isinstance(value, dict):
         for key, inner in value.items():
             if str(key).startswith("//"):
-                raise ValueError(f"{where}: {key!r}: a '//' key is not a comment in a preset "
-                                 "(the server refuses it)")
+                raise ValueError(
+                    f"{where}: {key!r}: a '//' key is not a comment in a preset "
+                    "(the server refuses it)"
+                )
             _no_comment_keys(inner, f"{where}: {key}")
     elif isinstance(value, list):
         for inner in value:
@@ -337,23 +363,31 @@ def _check_sdk_tools_slice(slice_: Any) -> None:
     for kind in ("toolsets", "tools"):
         rules = slice_.get(kind)
         if rules is not None and not isinstance(rules, dict):
-            raise ValueError(f"plugins: sdk-tools {kind} takes a map of "
-                             f"{{name: mode}}, got {type(rules).__name__}")
+            raise ValueError(
+                f"plugins: sdk-tools {kind} takes a map of "
+                f"{{name: mode}}, got {type(rules).__name__}"
+            )
     for kind in ("toolsets", "tools"):
         for name, mode in (slice_.get(kind) or {}).items():
             if mode not in PERMISSION_MODES:
-                raise ValueError(f"plugins: sdk-tools {kind} {name!r}: mode {mode!r} is not "
-                                 f"one of {', '.join(PERMISSION_MODES)}")
+                raise ValueError(
+                    f"plugins: sdk-tools {kind} {name!r}: mode {mode!r} is not "
+                    f"one of {', '.join(PERMISSION_MODES)}"
+                )
     for name in slice_.get("toolsets") or {}:
         _check_name("toolset", str(name))
     for name in slice_.get("tools") or {}:
         name = str(name)
         parts = name.split("__")
         if len(parts) != 3 or parts[0] != "sdk":
-            raise ValueError(f"plugins: sdk-tools tools {name!r}: not an "
-                             "sdk__<toolset>__<tool> name (rules match whole names, no globs)")
+            raise ValueError(
+                f"plugins: sdk-tools tools {name!r}: not an "
+                "sdk__<toolset>__<tool> name (rules match whole names, no globs)"
+            )
         _check_name("toolset", parts[1])
         _check_name("tool", parts[2])
         if len(name) > MAX_TOOL_NAME:
-            raise ValueError(f"plugins: sdk-tools tools {name!r}: over {MAX_TOOL_NAME} "
-                             "characters, so it can never match a tool")
+            raise ValueError(
+                f"plugins: sdk-tools tools {name!r}: over {MAX_TOOL_NAME} "
+                "characters, so it can never match a tool"
+            )

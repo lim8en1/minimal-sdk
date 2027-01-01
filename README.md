@@ -10,10 +10,12 @@ A Python SDK for [minimal](https://github.com/lim8en1/minimal), the agent harnes
 import asyncio
 from minimal_sdk import query, AssistantMessage
 
+
 async def main():
     async for message in query("What's in this repository?"):
         if isinstance(message, AssistantMessage):
             print(message.text)
+
 
 asyncio.run(main())
 ```
@@ -41,15 +43,17 @@ record the minimal revision and version the protocol was taken from.
 ```python
 from minimal_sdk import MinimalClient, Options, PermissionAllow, PermissionDeny
 
-async def can_use_tool(request):          # every "ask" permission lands here
+
+async def can_use_tool(request):  # every "ask" permission lands here
     if request.tool_name == "bash" and "rm " in request.summary:
         return PermissionDeny("don't delete things", stop_turn=True)
     return PermissionAllow()
 
+
 options = Options(agent="build", cwd="/path/to/project", can_use_tool=can_use_tool)
 
 async with MinimalClient(options) as client:
-    async with await client.create_session() as session:   # exiting terminates it
+    async with await client.create_session() as session:  # exiting terminates it
         await session.query("Run the tests and fix what fails")
         async for message in session.receive_response():
             print(message)
@@ -113,10 +117,12 @@ with SyncClient() as client, client.create_session() as session:
 ```python
 from minimal_sdk import AgentDefinition, Options, Toolset, query, tool
 
+
 @tool
 def lookup_order(order_id: str) -> str:
     """Fetch an order from our database."""
     return db.orders.get(order_id).to_json()
+
 
 orders = Toolset("orders", [lookup_order])
 agent = AgentDefinition(prompt="You answer questions about orders.", toolsets=[orders])
@@ -163,10 +169,10 @@ means no tools:
 ```python
 AgentDefinition(
     prompt="...",
-    tools=["read", "grep", {"bash": "ask"}],   # built-ins, through their plugins
-    toolsets=[orders],                          # sdk-tools: {options: {toolsets: [...]}}
-    mcp_servers=["github"],                     # mcp: {options: {servers: [...]}}
-    subagents=["explore"],                      # subagents: {options: {allowed: [...]}}
+    tools=["read", "grep", {"bash": "ask"}],  # built-ins, through their plugins
+    toolsets=[orders],  # sdk-tools: {options: {toolsets: [...]}}
+    mcp_servers=["github"],  # mcp: {options: {servers: [...]}}
+    subagents=["explore"],  # subagents: {options: {allowed: [...]}}
     plugins={"tools-python": {"enabled_tools": [], "options": {"packages": ["numpy"]}}},
 )
 ```
@@ -183,7 +189,7 @@ async with MinimalClient() as client:
     watched = await client.watch(session_id)
     async for message in watched.receive_messages():
         print(message)
-    await watched.promote()        # take it over: now it can query()
+    await watched.promote()  # take it over: now it can query()
 
     # Live status of a whole unit (a session and everything it launched) or
     # a run group, without transcripts.
@@ -202,10 +208,10 @@ result).
 
 ```python
 group, _ = await client.groups.create("nightly", budget_usd=20)  # one budget for all
-options = Options(group=group.group_id, budget_usd=2)              # and one per run
+options = Options(group=group.group_id, budget_usd=2)  # and one per run
 async for message in query("audit the repo", options):
     if isinstance(message, ResultMessage) and message.stop:
-        print("stopped:", message.stop)    # e.g. cost-tracker.run_budget
+        print("stopped:", message.stop)  # e.g. cost-tracker.run_budget
         print(message.stop.budget_exceeded, message.stop.looping)
 print(await client.costs.totals(group=group.group_id))
 ```
@@ -229,6 +235,7 @@ print(await client.costs.totals(group=group.group_id))
 class Verdict:
     ok: bool
     reason: str
+
 
 verdict = await query_result("Does this diff look safe?", Verdict)
 ```

@@ -43,8 +43,11 @@ async def eventually(predicate, timeout: float = WAIT) -> None:
 
 
 def background(tool_use_id: str, state: int) -> dict:
-    return {"background_task": pb.BackgroundTaskEvent(tool_use_id=tool_use_id, tool_name="bash",
-                                                      state=state)}
+    return {
+        "background_task": pb.BackgroundTaskEvent(
+            tool_use_id=tool_use_id, tool_name="bash", state=state
+        )
+    }
 
 
 # --- a rewind clears half-assembled output ------------------------------------------------
@@ -55,17 +58,27 @@ def test_a_rewind_drops_the_deltas_before_it():
     def event(**payload) -> pb.ServerEvent:
         return pb.ServerEvent(session_id="s1", **payload)
 
-    _convert.server_event(event(stream_event=se(message_start=cpb.MessageStartEvent(id="m"))),
-                          assembler, partial=False)
-    _convert.server_event(event(stream_event=se(text_delta=cpb.TextDeltaEvent(
-        block_index=0, text="before the rewind"))), assembler, partial=False)
+    _convert.server_event(
+        event(stream_event=se(message_start=cpb.MessageStartEvent(id="m"))),
+        assembler,
+        partial=False,
+    )
+    _convert.server_event(
+        event(
+            stream_event=se(text_delta=cpb.TextDeltaEvent(block_index=0, text="before the rewind"))
+        ),
+        assembler,
+        partial=False,
+    )
     rewound = _convert.server_event(
-        event(session_rewound=pb.SessionRewoundEvent(truncated_to_seq=3)), assembler,
-        partial=False)
+        event(session_rewound=pb.SessionRewoundEvent(truncated_to_seq=3)), assembler, partial=False
+    )
     assert not [m for m in rewound if isinstance(m, AssistantMessage)]  # nothing flushed
     out = _convert.server_event(
         event(stream_event=se(message_start=cpb.MessageStartEvent(id="m2"))),
-        assembler, partial=False)
+        assembler,
+        partial=False,
+    )
     assert not [m for m in out if isinstance(m, AssistantMessage)]  # no phantom message
 
 
@@ -73,8 +86,11 @@ def test_a_rewind_drops_the_deltas_before_it():
 def test_the_ambient_scope_is_repaired_after_an_overflow():
     ambient = OwnTurnScope("", Role.OWNER)
     ambient.own_done = True
-    resync = pb.ServerEvent(resync_required=pb.ResyncRequiredEvent(
-        reason="overflow", turn_in_flight=True, running_turn_id=2))
+    resync = pb.ServerEvent(
+        resync_required=pb.ResyncRequiredEvent(
+            reason="overflow", turn_in_flight=True, running_turn_id=2
+        )
+    )
     ambient.observe(resync)
     ambient.repair_ambient(resync.resync_required)
     prompt = pb.ServerEvent(permission_request=pb.PermissionRequest(request_id="p"))
@@ -86,8 +102,11 @@ def test_the_ambient_scope_is_repaired_after_an_overflow():
 async def test_after_an_overflow_another_clients_prompt_is_not_answered(fake, options):
     async def script(stream: FakeStream) -> None:
         # The gap swallowed another client's TurnStarted: only the snapshot says so.
-        await stream.send(resync_required=pb.ResyncRequiredEvent(
-            reason="overflow", turn_in_flight=True, running_turn_id=7))
+        await stream.send(
+            resync_required=pb.ResyncRequiredEvent(
+                reason="overflow", turn_in_flight=True, running_turn_id=7
+            )
+        )
         await stream.send(permission_request=pb.PermissionRequest(request_id="perm-theirs"))
         await stream.send(**turn_completed())
         await stream.send(permission_request=pb.PermissionRequest(request_id="perm-ours"))
@@ -187,8 +206,11 @@ async def test_breaking_out_during_child_output_keeps_other_responses(fake, opti
         await stream.recv_kind("chat_turn")  # A: launches kid
         await stream.send(**launched("kid"))
         await stream.send(**turn_completed())
-        await stream.send(session_launch_ended=pb.SessionLaunchEndedEvent(
-            session_id="kid", launched_by_session_id="s1", root_session_id="s1"))
+        await stream.send(
+            session_launch_ended=pb.SessionLaunchEndedEvent(
+                session_id="kid", launched_by_session_id="s1", root_session_id="s1"
+            )
+        )
         await stream.send(session_idle=pb.SessionIdleEvent())
         await stream.recv_kind("chat_turn")  # B: queued while A settles its child
         await stream.send_all(text_reply("b's answer"))
@@ -250,8 +272,11 @@ async def test_a_guests_command_answers_its_own_prompts_only(fake, options):
             response = await asyncio.wait_for(stream.recv_kind("permission_response"), 2)
             answered.append(response.permission_response.request_id)
         finally:
-            await stream.send(command_result=pb.CommandResult(
-                request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK))
+            await stream.send(
+                command_result=pb.CommandResult(
+                    request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK
+                )
+            )
         await stream.drain()
 
     options.can_use_tool = lambda request: PermissionAllow()
@@ -270,8 +295,11 @@ async def test_a_refusals_error_never_lands_on_a_later_result(fake, options):
     async def script(stream: FakeStream) -> None:
         stream.auto_turn = False
         refused = await stream.recv_kind("chat_turn")
-        await stream.send(error=cpb.ErrorEvent(message="unknown model 'nope/x'",
-                                               request_id=refused.chat_turn.request_id))
+        await stream.send(
+            error=cpb.ErrorEvent(
+                message="unknown model 'nope/x'", request_id=refused.chat_turn.request_id
+            )
+        )
         stream.auto_turn = True
         await stream.recv_kind("chat_turn")
         await stream.send_all(text_reply("fine"))
@@ -296,8 +324,11 @@ async def test_a_turns_errors_are_its_own_and_a_childs_are_the_childs(fake, opti
         await stream.send(error=cpb.ErrorEvent(message="parent hiccup"))
         await stream.send(**launched("kid"))
         await stream.send(**turn_completed())
-        await stream.send(session_launch_ended=pb.SessionLaunchEndedEvent(
-            session_id="kid", launched_by_session_id="s1", root_session_id="s1"))
+        await stream.send(
+            session_launch_ended=pb.SessionLaunchEndedEvent(
+                session_id="kid", launched_by_session_id="s1", root_session_id="s1"
+            )
+        )
         await stream.send(session_idle=pb.SessionIdleEvent())
         await stream.drain()
 
@@ -348,8 +379,7 @@ async def test_an_answer_in_flight_is_abandoned_when_the_stream_ends(fake, optio
 
 
 # --- any failure attaching a child cleans up ----------------------------------------------
-async def test_a_child_that_fails_to_attach_is_not_left_half_registered(fake, options,
-                                                                         monkeypatch):
+async def test_a_child_that_fails_to_attach_is_not_left_half_registered(fake, options, monkeypatch):
     original = session_module._Stream.open
 
     async def open_(self, mode=pb.Attach.DRIVER):

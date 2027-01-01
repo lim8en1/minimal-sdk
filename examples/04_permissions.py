@@ -30,7 +30,7 @@ def command_text(request) -> str:
     text = request.summary or ""
     for prefix in (f"{request.tool_name}: ", "$ "):
         if text.startswith(prefix):
-            text = text[len(prefix):]
+            text = text[len(prefix) :]
     return text.strip()
 
 
@@ -60,20 +60,23 @@ def can_use_tool(request) -> PermissionAllow | PermissionDeny:
             reason = "not a read-only command"
     decisions.append(("deny" if reason else "allow", text or request.tool_name))
     if reason:
-        return PermissionDeny(f"Denied: {reason}. Only plain read-only commands "
-                              f"({', '.join(sorted(READ_ONLY))}) are allowed here.")
+        return PermissionDeny(
+            f"Denied: {reason}. Only plain read-only commands "
+            f"({', '.join(sorted(READ_ONLY))}) are allowed here."
+        )
     return PermissionAllow()
 
 
 async def main() -> None:
     args = parse_args(__doc__)
-    agent = AgentDefinition(prompt="You inspect projects with bash.",
-                            tools=[{"bash": "ask"}])
+    agent = AgentDefinition(prompt="You inspect projects with bash.", tools=[{"bash": "ask"}])
     with Sandbox() as project:
         run = options(args, project, agent=agent, can_use_tool=can_use_tool)
         async for message in query(
-                "First list the files here with ls. Then delete notes.txt with rm. "
-                "Report what happened.", run):
+            "First list the files here with ls. Then delete notes.txt with rm. "
+            "Report what happened.",
+            run,
+        ):
             show(message)
         print("decisions:", *decisions, sep="\n  ")
         expect(any(d == "allow" and c.startswith("ls") for d, c in decisions), "ls was allowed")

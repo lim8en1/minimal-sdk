@@ -34,25 +34,44 @@ def text_reply(text: str, stop: int = cpb.STOP_REASON_END_TURN) -> list[dict[str
         {"stream_event": se(text_delta=cpb.TextDeltaEvent(block_index=0, text=text[3:]))},
         {"stream_event": se(content_block_stop=cpb.ContentBlockStopEvent(block_index=0))},
         {"stream_event": se(message_delta=cpb.MessageDeltaEvent(stop_reason=stop))},
-        {"stream_event": se(usage=cpb.UsageEvent(usage=cpb.Usage(input_tokens=3,
-                                                                  output_tokens=2)))},
+        {
+            "stream_event": se(
+                usage=cpb.UsageEvent(usage=cpb.Usage(input_tokens=3, output_tokens=2))
+            )
+        },
         {"stream_event": se(message_stop=cpb.MessageStopEvent())},
     ]
 
 
-def launched(child: str, by: str = "s1", *, owned: bool = True, root: str = "s1",
-             depth: int = 1, generation: int = 0) -> dict[str, Any]:
+def launched(
+    child: str,
+    by: str = "s1",
+    *,
+    owned: bool = True,
+    root: str = "s1",
+    depth: int = 1,
+    generation: int = 0,
+) -> dict[str, Any]:
     """A SessionLaunchedEvent payload: `child` launched by `by` (owned by default;
     generation 0 is a server that predates launch generations)."""
-    return {"session_launched": pb.SessionLaunchedEvent(
-        session_id=child, launched_by_session_id=by, root_session_id=root, depth=depth,
-        owned=owned, generation=generation)}
+    return {
+        "session_launched": pb.SessionLaunchedEvent(
+            session_id=child,
+            launched_by_session_id=by,
+            root_session_id=root,
+            depth=depth,
+            owned=owned,
+            generation=generation,
+        )
+    }
 
 
 def turn_completed(stop: int = cpb.STOP_REASON_END_TURN, **kw: Any) -> dict[str, Any]:
-    return {"turn_completed": pb.TurnCompletedEvent(stop_reason=stop,
-                                                    usage=cpb.Usage(input_tokens=3,
-                                                                    output_tokens=2), **kw)}
+    return {
+        "turn_completed": pb.TurnCompletedEvent(
+            stop_reason=stop, usage=cpb.Usage(input_tokens=3, output_tokens=2), **kw
+        )
+    }
 
 
 class FakeStream:
@@ -81,9 +100,13 @@ class FakeStream:
     async def announce_turn(self, event: pb.ClientEvent, *, start: bool = True) -> int:
         self.service.turn_ids[self.session_id] = self.service.turn_ids.get(self.session_id, 0) + 1
         self.turn_id = self.service.turn_ids[self.session_id]
-        await self.send(turn_queued=pb.TurnQueuedEvent(
-            turn_id=self.turn_id, text=event.chat_turn.text,
-            request_id=event.chat_turn.request_id))
+        await self.send(
+            turn_queued=pb.TurnQueuedEvent(
+                turn_id=self.turn_id,
+                text=event.chat_turn.text,
+                request_id=event.chat_turn.request_id,
+            )
+        )
         if start:
             await self.send(turn_started=pb.TurnStartedEvent(turn_id=self.turn_id))
         return self.turn_id
@@ -96,8 +119,9 @@ class FakeStream:
                 return event
 
     async def send(self, session_id: str | None = None, **payload: Any) -> None:
-        await self.context.write(pb.ServerEvent(session_id=session_id or self.session_id,
-                                                **payload))
+        await self.context.write(
+            pb.ServerEvent(session_id=session_id or self.session_id, **payload)
+        )
 
     async def send_all(self, events: list[dict[str, Any]]) -> None:
         for event in events:
@@ -157,8 +181,11 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     def ends(self, session_id: str) -> list[int]:
         """EndSession modes the client sent for a session."""
-        return [e.end_session.mode for e in self.client_events
-                if e.session_id == session_id and e.WhichOneof("payload") == "end_session"]
+        return [
+            e.end_session.mode
+            for e in self.client_events
+            if e.session_id == session_id and e.WhichOneof("payload") == "end_session"
+        ]
 
     async def CreateSession(self, request: pb.CreateSessionRequest, context: Any) -> Any:
         self.create_requests.append(request)
@@ -167,15 +194,25 @@ class FakeService(pb_grpc.SessionServiceServicer):
         else:
             self._next += 1
             sid = f"s{self._next}"
-        return pb.CreateSessionResponse(session=pb.SessionSummary(
-            session_id=sid, name=request.name, agent_preset=request.agent_preset or "main",
-            project_root=request.project_root, model=request.model, is_live=True))
+        return pb.CreateSessionResponse(
+            session=pb.SessionSummary(
+                session_id=sid,
+                name=request.name,
+                agent_preset=request.agent_preset or "main",
+                project_root=request.project_root,
+                model=request.model,
+                is_live=True,
+            )
+        )
 
     async def ForkSession(self, request: pb.ForkSessionRequest, context: Any) -> Any:
         self.fork_requests.append(request)
         self._next += 1
-        return pb.ForkSessionResponse(session=pb.SessionSummary(
-            session_id=f"s{self._next}", forked_from_session_id=request.source_session_id))
+        return pb.ForkSessionResponse(
+            session=pb.SessionSummary(
+                session_id=f"s{self._next}", forked_from_session_id=request.source_session_id
+            )
+        )
 
     async def OpenSession(self, request_iterator: Any, context: Any) -> None:
         first = await context.read()
@@ -187,9 +224,12 @@ class FakeService(pb_grpc.SessionServiceServicer):
         if first.attach.mode == pb.Attach.OBSERVER and self.observer_notice:
             # As the server: an observer's stream opens with a late_attach
             # notice (nothing earlier is replayed to it).
-            await context.write(pb.ServerEvent(
-                session_id=first.session_id,
-                resync_required=pb.ResyncRequiredEvent(reason="late_attach")))
+            await context.write(
+                pb.ServerEvent(
+                    session_id=first.session_id,
+                    resync_required=pb.ResyncRequiredEvent(reason="late_attach"),
+                )
+            )
         script = self.scripts.get(first.session_id, self.default_script)
         try:
             await script(stream)
@@ -217,15 +257,17 @@ class FakeService(pb_grpc.SessionServiceServicer):
             if tools.serves:
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION, tools.lose_race)
             tools.serves.append(json.loads(request.json_payload))
-            yield pb.PluginCallResponse(payload=json.dumps(
-                {"type": "ready", "token": "lost", "protocol": 1}))
+            yield pb.PluginCallResponse(
+                payload=json.dumps({"type": "ready", "token": "lost", "protocol": 1})
+            )
             return
         tools.serves.append(json.loads(request.json_payload))
         queue: asyncio.Queue = asyncio.Queue()
         tools.queues.append(queue)
         token = f"tok{len(tools.queues)}"
-        yield pb.PluginCallResponse(payload=json.dumps({"type": "ready", "token": token,
-                                                        "protocol": tools.ready_protocol}))
+        yield pb.PluginCallResponse(
+            payload=json.dumps({"type": "ready", "token": token, "protocol": tools.ready_protocol})
+        )
         while True:
             message = await queue.get()
             if message is None:
@@ -233,8 +275,9 @@ class FakeService(pb_grpc.SessionServiceServicer):
             yield pb.PluginCallResponse(payload=json.dumps(message))
 
     async def GetSession(self, request: pb.GetSessionRequest, context: Any) -> Any:
-        return pb.SessionSummary(session_id=request.session_id, is_live=True,
-                                 live_state=pb.SESSION_LIVE_STATE_IDLE)
+        return pb.SessionSummary(
+            session_id=request.session_id, is_live=True, live_state=pb.SESSION_LIVE_STATE_IDLE
+        )
 
     async def WatchSessions(self, request: pb.WatchSessionsRequest, context: Any) -> Any:
         for event in self.status_events:
@@ -242,9 +285,15 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     async def CreateGroup(self, request: pb.CreateGroupRequest, context: Any) -> Any:
         self.group_requests.append(request)
-        return pb.CreateGroupResponse(created=True, group=pb.GroupSummary(
-            group_id="g1", name=request.name or "group", title=request.title,
-            plugin_options=dict(request.plugin_options)))
+        return pb.CreateGroupResponse(
+            created=True,
+            group=pb.GroupSummary(
+                group_id="g1",
+                name=request.name or "group",
+                title=request.title,
+                plugin_options=dict(request.plugin_options),
+            ),
+        )
 
     async def UpdateGroup(self, request: pb.UpdateGroupRequest, context: Any) -> Any:
         self.group_requests.append(request)
@@ -253,21 +302,28 @@ class FakeService(pb_grpc.SessionServiceServicer):
     async def DeleteSession(self, request: pb.DeleteSessionRequest, context: Any) -> Any:
         self.delete_requests.append(request)
         self.deleted.append(request.session_id)
-        deleted = [request.session_id] + ([] if request.keep_launched
-                                          else [f"{request.session_id}-child"])
+        deleted = [request.session_id] + (
+            [] if request.keep_launched else [f"{request.session_id}-child"]
+        )
         return pb.DeleteSessionResponse(deleted_session_ids=deleted)
 
     async def ListAgentPresets(self, request: Any, context: Any) -> Any:
-        return pb.ListAgentPresetsResponse(default_agent_preset="helper", presets=[
-            pb.AgentPresetSummary(name="rc-analysis", description="root causes",
-                                  display_name="RC analysis")])
+        return pb.ListAgentPresetsResponse(
+            default_agent_preset="helper",
+            presets=[
+                pb.AgentPresetSummary(
+                    name="rc-analysis", description="root causes", display_name="RC analysis"
+                )
+            ],
+        )
 
     async def UpdateSession(self, request: pb.UpdateSessionRequest, context: Any) -> Any:
         self.update_requests.append(request)
         if self.update_status is not None:
             await context.abort(self.update_status, "scripted failure")
-        return pb.SessionSummary(session_id=request.session_id,
-                                 retention_class=request.retention_class)
+        return pb.SessionSummary(
+            session_id=request.session_id, retention_class=request.retention_class
+        )
 
     async def GetServerInfo(self, request: Any, context: Any) -> Any:
         if self.server_info_status is not None:
@@ -286,10 +342,14 @@ class FakeService(pb_grpc.SessionServiceServicer):
 
     async def GetMessages(self, request: pb.GetMessagesRequest, context: Any) -> Any:
         rows = self.stored.get(request.session_id, [])
-        compactions = [pb.CompactionEvent(at_seq=1, boundary_seq=0, summary="folded",
-                                          trigger="auto")] if rows else []
-        return pb.GetMessagesResponse(messages=list(reversed(rows)), has_more=False,
-                                      compactions=compactions)
+        compactions = (
+            [pb.CompactionEvent(at_seq=1, boundary_seq=0, summary="folded", trigger="auto")]
+            if rows
+            else []
+        )
+        return pb.GetMessagesResponse(
+            messages=list(reversed(rows)), has_more=False, compactions=compactions
+        )
 
     async def ListSessions(self, request: pb.ListSessionsRequest, context: Any) -> Any:
         # Like the real server: the page size is capped (here at 2).
@@ -297,7 +357,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
         if request.HasField("before_id"):
             cursor = (-request.before_updated_at, request.before_id)
             ordered = [s for s in ordered if (-s.updated_at_unix_ms, s.session_id) > cursor]
-        page = ordered[:min(request.limit or 2, 2)]
+        page = ordered[: min(request.limit or 2, 2)]
         response = pb.ListSessionsResponse(sessions=page)
         if len(ordered) > len(page):  # only next_cursor says there is more
             response.next_cursor.updated_at_unix_ms = page[-1].updated_at_unix_ms
@@ -305,9 +365,17 @@ class FakeService(pb_grpc.SessionServiceServicer):
         return response
 
     async def ListCommands(self, request: Any, context: Any) -> Any:
-        return pb.ListCommandsResponse(commands=[
-            pb.CommandInfo(name="secret", summary="set a secret", sensitive_args=True,
-                           kind=pb.COMMAND_KIND_HARNESS, requires_session=False)])
+        return pb.ListCommandsResponse(
+            commands=[
+                pb.CommandInfo(
+                    name="secret",
+                    summary="set a secret",
+                    sensitive_args=True,
+                    kind=pb.COMMAND_KIND_HARNESS,
+                    requires_session=False,
+                )
+            ]
+        )
 
     async def PluginCall(self, request: pb.PluginCallRequest, context: Any) -> Any:
         self.plugin_calls.append(request)
@@ -325,9 +393,9 @@ class FakeSdkTools:
 
     def __init__(self) -> None:
         self.enabled = False
-        self.serves: list[dict] = []          # serve payloads, in order
+        self.serves: list[dict] = []  # serve payloads, in order
         self.queues: list[asyncio.Queue] = []  # one push queue per subscription
-        self.results: dict[str, dict] = {}     # call_id -> result payload
+        self.results: dict[str, dict] = {}  # call_id -> result payload
         self.binds: list[tuple[str, str]] = []  # (token, session_id)
         self.unbinds: list[tuple[str, str]] = []
         self.fail_bind: Callable[[str], bool] = lambda session_id: False

@@ -30,8 +30,9 @@ def _env_dir(var: str) -> Path | None:
         return None
     path = Path(value)
     if not path.is_absolute():
-        warnings.warn(f"${var}={value!r} is relative; ignored, using the default location",
-                      stacklevel=3)
+        warnings.warn(
+            f"${var}={value!r} is relative; ignored, using the default location", stacklevel=3
+        )
         return None
     return path
 
@@ -110,27 +111,23 @@ def resolve_target(server: str | os.PathLike[str] | None) -> str:
         return _unix(Path(_expand_tilde(os.fspath(server))).resolve())
     text = str(server)
     if text.startswith(UNIX_SCHEME):
-        return _unix(Path(os.path.abspath(text[len(UNIX_SCHEME):])))
+        return _unix(Path(os.path.abspath(text[len(UNIX_SCHEME) :])))
     if text.startswith(UNIX_PREFIX):  # gRPC's "unix:path" form
-        return _unix(Path(os.path.abspath(text[len(UNIX_PREFIX):])))
+        return _unix(Path(os.path.abspath(text[len(UNIX_PREFIX) :])))
     if "://" in text:
         return text
     text = _expand_tilde(text)
-    looks_like_path = (
-        text.startswith(("/", "./", "../")) or text.endswith(".sock")
-    )
+    looks_like_path = text.startswith(("/", "./", "../")) or text.endswith(".sock")
     if looks_like_path:
         return _unix(Path(text).resolve())
     host, sep, port = text.rpartition(":")
     if sep and host and port.isdigit():
         return text
-    raise ValueError(
-        f"server {text!r} is neither a socket path nor host:port nor a URI"
-    )
+    raise ValueError(f"server {text!r} is neither a socket path nor host:port nor a URI")
 
 
 def socket_path_of(target: str) -> Path | None:
     """The filesystem path behind a unix:// target, else None."""
     if target.startswith(UNIX_SCHEME):
-        return Path(target[len(UNIX_SCHEME):])
+        return Path(target[len(UNIX_SCHEME) :])
     return None

@@ -19,8 +19,9 @@ from .tools import _is_typeddict, _type_schema
 log = logging.getLogger("minimal_sdk")
 
 
-async def query(prompt: str, options: t.Options | None = None, *,
-                output_type: Any = None) -> AsyncIterator[t.Message]:
+async def query(
+    prompt: str, options: t.Options | None = None, *, output_type: Any = None
+) -> AsyncIterator[t.Message]:
     """Run `prompt` in a new session (or options.resume) and yield its output.
 
     Ends with the turn's ResultMessage (or, when the turn spawned subagents or
@@ -56,8 +57,11 @@ async def query(prompt: str, options: t.Options | None = None, *,
             response = typing.cast(AsyncGenerator[t.Message, None], session.receive_response())
             async with contextlib.aclosing(response) as stream:
                 async for message in stream:
-                    if (output_type is not None and isinstance(message, t.ResultMessage)
-                            and message.session_id == session.session_id):
+                    if (
+                        output_type is not None
+                        and isinstance(message, t.ResultMessage)
+                        and message.session_id == session.session_id
+                    ):
                         # The turn is over either way: a failure below detaches
                         # the session (kept, resumable) instead of terminating it.
                         if message.failure is not None:
@@ -70,7 +74,8 @@ async def query(prompt: str, options: t.Options | None = None, *,
                                 finished = True
                                 raise RunFailed(
                                     f"the run's result does not fit {_type_name(output_type)}: "
-                                    f"{error}") from error
+                                    f"{error}"
+                                ) from error
                     yield message
             finished = True
         except BaseException:
@@ -98,8 +103,7 @@ async def _end(session: Any, finished: bool, *, quiet: bool) -> None:
         log.warning("minimal_sdk: cleaning up after query() failed: %s", error)
 
 
-async def query_result(prompt: str, output_type: Any,
-                       options: t.Options | None = None) -> Any:
+async def query_result(prompt: str, output_type: Any, options: t.Options | None = None) -> Any:
     """query() for just the typed result: the run's output as `output_type`."""
     output = None
     async for message in query(prompt, options, output_type=output_type):
@@ -115,12 +119,16 @@ def _node_agent(agent: Any, output_type: Any) -> AgentDefinition:
     if agent is None:
         return AgentDefinition(
             prompt="Do the task. When done, submit the result with submit_result; "
-                   "if it cannot be done, report_failure with the reason.",
-            description="A typed-result run (minimal-sdk).", output_schema=schema)
+            "if it cannot be done, report_failure with the reason.",
+            description="A typed-result run (minimal-sdk).",
+            output_schema=schema,
+        )
     if isinstance(agent, AgentDefinition):
         return dataclasses.replace(agent, output_schema=schema)
-    raise ValueError("output_type needs Options.agent to be an AgentDefinition (or unset): "
-                     "a named preset's output schema is fixed in its file")
+    raise ValueError(
+        "output_type needs Options.agent to be an AgentDefinition (or unset): "
+        "a named preset's output schema is fixed in its file"
+    )
 
 
 def _type_name(output_type: Any) -> str:
@@ -129,15 +137,15 @@ def _type_name(output_type: Any) -> str:
 
 def _is_object_type(output_type: Any) -> bool:
     """A bare dataclass or TypedDict class (not Optional[...] or Annotated[...])."""
-    return ((dataclasses.is_dataclass(output_type) and isinstance(output_type, type))
-            or _is_typeddict(output_type))
+    return (
+        dataclasses.is_dataclass(output_type) and isinstance(output_type, type)
+    ) or _is_typeddict(output_type)
 
 
 def output_schema_for(output_type: Any) -> dict[str, Any]:
     """The JSON schema for a dataclass or TypedDict (as tools build theirs)."""
     if not _is_object_type(output_type):
-        raise TypeError(f"output_type must be a dataclass or TypedDict class, "
-                        f"got {output_type!r}")
+        raise TypeError(f"output_type must be a dataclass or TypedDict class, got {output_type!r}")
     return _type_schema(output_type)
 
 
@@ -146,8 +154,7 @@ def build_output(output_type: Any, value: Any) -> Any:
     TypedDict stays a dict). Raises TypeError when the value does not fit:
     not a JSON object, or a dataclass's required field missing."""
     if not isinstance(value, dict):
-        raise TypeError(f"expected a JSON object, got {type(value).__name__}: "
-                        f"{str(value)[:200]!r}")
+        raise TypeError(f"expected a JSON object, got {type(value).__name__}: {str(value)[:200]!r}")
     if dataclasses.is_dataclass(output_type) and isinstance(output_type, type):
         hints = typing.get_type_hints(output_type)
         kwargs = {}

@@ -25,7 +25,8 @@ from minimal_sdk import (
 reader = AgentDefinition(
     description="Answers one question about the project by reading its files.",
     prompt="Answer the question you are given by reading the project's files. Be brief.",
-    tools=["read", "grep", "glob"])
+    tools=["read", "grep", "glob"],
+)
 
 
 def allow_spawns(request) -> PermissionAllow | PermissionDeny:
@@ -40,14 +41,17 @@ async def main() -> None:
         reader_name = reader.install()
         orchestrator = AgentDefinition(
             prompt="You coordinate. Delegate each question to its own subagent with "
-                   f"spawn_subagent (agent_preset {reader_name!r}, blocking false), all at "
-                   "once, then wait for every answer and combine them into one short report.",
-            tools=["spawn_subagent", "wait_task"], subagents=[reader_name])
+            f"spawn_subagent (agent_preset {reader_name!r}, blocking false), all at "
+            "once, then wait for every answer and combine them into one short report.",
+            tools=["spawn_subagent", "wait_task"],
+            subagents=[reader_name],
+        )
         async with MinimalClient(run) as client:
             async with await client.create_session(agent=orchestrator) as session:
                 await session.query(
                     "Two questions, one subagent each: (1) What does this service do, per "
-                    "README.md? (2) Which TODOs are in inventory.py?")
+                    "README.md? (2) Which TODOs are in inventory.py?"
+                )
                 launched, child_text, report = set(), 0, ""
                 async for message in session.receive_response():
                     show(message, indent="  " if message.session_id != session.session_id else "")
@@ -62,8 +66,9 @@ async def main() -> None:
         print(f"\nchildren launched: {len(launched)}")
         expect(len(launched) >= 2, "two subagents were launched")
         expect(child_text >= 2, "the children's own output was streamed here")
-        expect("todo" in report.lower() or "negative" in report.lower(),
-               "the report covers the TODOs")
+        expect(
+            "todo" in report.lower() or "negative" in report.lower(), "the report covers the TODOs"
+        )
 
 
 if __name__ == "__main__":

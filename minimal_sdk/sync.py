@@ -39,8 +39,9 @@ class _Loop:
 
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self.loop.run_forever,
-                                       name="minimal-sdk-loop", daemon=True)
+        self.thread = threading.Thread(
+            target=self.loop.run_forever, name="minimal-sdk-loop", daemon=True
+        )
         self.thread.start()
 
     @classmethod
@@ -55,8 +56,10 @@ class _Loop:
             close = getattr(coro, "close", None)
             if close is not None:
                 close()  # never scheduled: no "coroutine was never awaited" warning
-            raise RuntimeError("the sync facade cannot be called from its own event loop "
-                               "(use the async API inside async callbacks)")
+            raise RuntimeError(
+                "the sync facade cannot be called from its own event loop "
+                "(use the async API inside async callbacks)"
+            )
         future: Future[T] = asyncio.run_coroutine_threadsafe(coro, self.loop)  # type: ignore[arg-type]
         return future.result()
 
@@ -79,8 +82,9 @@ class _Loop:
                 except Exception:
                     if not unwinding:
                         raise
-                    log.warning("minimal_sdk: cleanup after an interrupted iteration failed",
-                                exc_info=True)
+                    log.warning(
+                        "minimal_sdk: cleanup after an interrupted iteration failed", exc_info=True
+                    )
 
 
 def _close_quietly_if_unwinding(close: Any, unwinding: bool) -> None:
@@ -142,8 +146,9 @@ class SyncSession:
     def receive_messages(self) -> Iterator[t.Message]:
         return _Loop.get().iterate(self._session.receive_messages())
 
-    def run(self, prompt: str, *, model: str | None = None,
-            agent: Any = None) -> Iterator[t.Message]:
+    def run(
+        self, prompt: str, *, model: str | None = None, agent: Any = None
+    ) -> Iterator[t.Message]:
         """query() then receive_response()."""
         self.query(prompt, model=model, agent=agent)
         return self.receive_response()
@@ -225,12 +230,14 @@ class SyncClient:
     def create_session(self, options: t.Options | None = None, **kwargs: Any) -> SyncSession:
         return SyncSession(_run(self._client.create_session(options, **kwargs)))
 
-    def resume(self, session_id: str, options: t.Options | None = None,
-               **kwargs: Any) -> SyncSession:
+    def resume(
+        self, session_id: str, options: t.Options | None = None, **kwargs: Any
+    ) -> SyncSession:
         return SyncSession(_run(self._client.resume(session_id, options, **kwargs)))
 
-    def fork(self, source_session_id: str, options: t.Options | None = None,
-             **kwargs: Any) -> SyncSession:
+    def fork(
+        self, source_session_id: str, options: t.Options | None = None, **kwargs: Any
+    ) -> SyncSession:
         return SyncSession(_run(self._client.fork(source_session_id, options, **kwargs)))
 
     def get_session(self, session_id: str) -> SessionInfo:
@@ -239,6 +246,7 @@ class SyncClient:
     def list_sessions(self, **kwargs: Any) -> list[SessionInfo]:
         async def collect() -> list[SessionInfo]:
             return [s async for s in self._client.list_sessions(**kwargs)]
+
         return _run(collect())
 
     def delete_session(self, session_id: str, *, keep_launched: bool = False) -> list[str]:
@@ -247,10 +255,19 @@ class SyncClient:
     def attach(self, session_id: str, options: t.Options | None = None) -> SyncSession:
         return SyncSession(_run(self._client.attach(session_id, options)))
 
-    def get_messages(self, session_id: str, *, limit: int = 0, before_seq: int | None = None,
-                     after_seq: int | None = None) -> t.MessagePage:
-        return _run(self._client.get_messages(session_id, limit=limit, before_seq=before_seq,
-                                              after_seq=after_seq))
+    def get_messages(
+        self,
+        session_id: str,
+        *,
+        limit: int = 0,
+        before_seq: int | None = None,
+        after_seq: int | None = None,
+    ) -> t.MessagePage:
+        return _run(
+            self._client.get_messages(
+                session_id, limit=limit, before_seq=before_seq, after_seq=after_seq
+            )
+        )
 
     def run_command(self, name: str, *args: str) -> t.CommandResult:
         return _run(self._client.run_command(name, *args))
@@ -300,8 +317,9 @@ class SyncClient:
         return _SyncProxy(self._client.trust)
 
 
-def query_sync(prompt: str, options: t.Options | None = None, *,
-               output_type: Any = None) -> Iterator[t.Message]:
+def query_sync(
+    prompt: str, options: t.Options | None = None, *, output_type: Any = None
+) -> Iterator[t.Message]:
     """Blocking query(): yields the same messages."""
     return _Loop.get().iterate(query(prompt, options, output_type=output_type))
 

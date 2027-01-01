@@ -39,8 +39,7 @@ def test_sync_callback_runs_in_thread(fake, options):
 
     async def script(stream):
         await stream.recv_kind("chat_turn")
-        await stream.send(permission_request=pb.PermissionRequest(request_id="p",
-                                                                  tool_name="t"))
+        await stream.send(permission_request=pb.PermissionRequest(request_id="p", tool_name="t"))
         await stream.recv_kind("permission_response")
         await stream.send(**turn_completed())
         await stream.drain()
@@ -69,11 +68,14 @@ def test_overlong_socket_path_is_refused():
         _paths.resolve_target("/tmp/" + "x" * 120 + ".sock")
 
 
-@pytest.mark.parametrize(("given", "expected"), [
-    ("localhost:5000", "localhost:5000"),
-    ("dns:///host:1", "dns:///host:1"),
-    ("/var/empty/x.sock", f"unix://{Path('/var/empty/x.sock').resolve()}"),
-])
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("localhost:5000", "localhost:5000"),
+        ("dns:///host:1", "dns:///host:1"),
+        ("/var/empty/x.sock", f"unix://{Path('/var/empty/x.sock').resolve()}"),
+    ],
+)
 def test_resolve_target(given, expected):
     assert _paths.resolve_target(given) == expected
 

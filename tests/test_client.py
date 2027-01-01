@@ -61,9 +61,11 @@ async def test_every_grpc_status_becomes_a_minimal_error(fake, options):
 async def test_fork_uses_explicit_options_not_the_client_defaults(fake, options):
     options.model = "client/default"
     async with MinimalClient(options) as client:
-        for session in (await client.fork("src"),
-                        await client.fork("src", Options(model="opts/m", name="n")),
-                        await client.fork("src", Options(model="opts/m"), model="arg/m")):
+        for session in (
+            await client.fork("src"),
+            await client.fork("src", Options(model="opts/m", name="n")),
+            await client.fork("src", Options(model="opts/m"), model="arg/m"),
+        ):
             await session.close("detach")
     models = [(r.model, r.name) for r in fake.service.fork_requests]
     assert models == [("", ""), ("opts/m", "n"), ("arg/m", "")]
@@ -89,8 +91,9 @@ async def test_session_options_are_a_copy(fake, options):
 
 
 async def test_list_sessions_pages_past_the_servers_cap(fake, options):
-    fake.service.listed = [pb.SessionSummary(session_id=f"x{i}", updated_at_unix_ms=100 - i)
-                           for i in range(5)]
+    fake.service.listed = [
+        pb.SessionSummary(session_id=f"x{i}", updated_at_unix_ms=100 - i) for i in range(5)
+    ]
     async with MinimalClient(options) as client:
         ids = [s.session_id async for s in client.list_sessions(limit=10)]
     assert ids == ["x0", "x1", "x2", "x3", "x4"]

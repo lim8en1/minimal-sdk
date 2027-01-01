@@ -49,9 +49,16 @@ class Box:
 
 def test_schema_from_signature():
     @tool
-    def draw(shape: Literal["circle", "square"], at: Point, color: Color, box: Box,
-             tags: list[str], scale: Annotated[float, "zoom factor"] = 1.0,
-             note: str | None = None, extra: dict | None = None) -> str:
+    def draw(
+        shape: Literal["circle", "square"],
+        at: Point,
+        color: Color,
+        box: Box,
+        tags: list[str],
+        scale: Annotated[float, "zoom factor"] = 1.0,
+        note: str | None = None,
+        extra: dict | None = None,
+    ) -> str:
         """Draw a shape.
 
         More detail here.
@@ -64,8 +71,11 @@ def test_schema_from_signature():
     assert schema["type"] == "object"
     props = schema["properties"]
     assert props["shape"] == {"enum": ["circle", "square"]}
-    assert props["at"] == {"type": "object", "required": ["x", "y"],
-                           "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}
+    assert props["at"] == {
+        "type": "object",
+        "required": ["x", "y"],
+        "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+    }
     assert props["color"] == {"enum": ["red", "blue"]}
     assert props["box"]["required"] == ["label"]
     assert props["tags"] == {"type": "array", "items": {"type": "string"}}
@@ -97,8 +107,12 @@ def test_toolset_rejects_duplicates():
 
 def test_agent_definition_renders_and_installs(tmp_path):
     calc = Toolset("calc", [])
-    agent = AgentDefinition(prompt="You add numbers.\n", tools=["ask_user", {"bash": "ask"}],
-                            plugins=["tools-fs"], toolsets=[calc, "other"])
+    agent = AgentDefinition(
+        prompt="You add numbers.\n",
+        tools=["ask_user", {"bash": "ask"}],
+        plugins=["tools-fs"],
+        toolsets=[calc, "other"],
+    )
     name = agent.install(tmp_path)
     assert name.startswith("sdk-") and len(name) == 16
     text = (tmp_path / "agents" / f"{name}.md").read_text()
@@ -160,16 +174,30 @@ async def test_tool_host_serves_calls(fake, options):
         assert client.tool_host is not None and client.tool_host.token == "tok1"
         serve = tools.serves[0]
         assert serve["protocol"] == 1
-        assert [t["name"] for t in serve["toolsets"][0]["tools"]] == ["add", "slow", "explode",
-                                                                       "rich"]
+        assert [t["name"] for t in serve["toolsets"][0]["tools"]] == [
+            "add",
+            "slow",
+            "explode",
+            "rich",
+        ]
         session = await client.create_session()
         assert ("tok1", session.session_id) in tools.binds
 
         async def call(call_id, tool_name, args):
-            await on_fake(fake, tools.push({"type": "call", "call_id": call_id,
-                                            "session_id": session.session_id,
-                                            "tool_use_id": "tu", "toolset": "calc",
-                                            "tool": tool_name, "input": args}))
+            await on_fake(
+                fake,
+                tools.push(
+                    {
+                        "type": "call",
+                        "call_id": call_id,
+                        "session_id": session.session_id,
+                        "tool_use_id": "tu",
+                        "toolset": "calc",
+                        "tool": tool_name,
+                        "input": args,
+                    }
+                ),
+            )
             return await on_fake(fake, tools.wait_result(call_id))
 
         r = await call("c1", "add", {"a": 2, "b": 3.5})
@@ -184,9 +212,19 @@ async def test_tool_host_serves_calls(fake, options):
         assert r["content"] == f"slept in {session.session_id}"
 
         # a cancelled call is abandoned without an answer
-        await on_fake(fake, tools.push({"type": "call", "call_id": "c6", "toolset": "calc",
-                                        "tool": "slow", "input": {"seconds": 30},
-                                        "session_id": session.session_id}))
+        await on_fake(
+            fake,
+            tools.push(
+                {
+                    "type": "call",
+                    "call_id": "c6",
+                    "toolset": "calc",
+                    "tool": "slow",
+                    "input": {"seconds": 30},
+                    "session_id": session.session_id,
+                }
+            ),
+        )
         await asyncio.sleep(0.1)
         assert "c6" in client.tool_host._calls
         await on_fake(fake, tools.push({"type": "cancel", "call_id": "c6"}))

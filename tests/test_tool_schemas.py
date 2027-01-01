@@ -37,8 +37,7 @@ def test_toolset_and_tool_names_follow_the_plugins_rules():
 # --- schemas ------------------------------------------------------------------------------
 def test_schema_scalar_types_and_unions_exactly():
     @tool
-    def f(count: int, flag: bool, ratio: float, mode: int | str,
-          kind: Literal[1, 2]) -> str:
+    def f(count: int, flag: bool, ratio: float, mode: int | str, kind: Literal[1, 2]) -> str:
         "x"
         return ""
 

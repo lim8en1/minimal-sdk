@@ -61,27 +61,50 @@ class FakeProvider:
                     deltas = [{"role": "assistant", "content": step}]
                     finish = "stop"
                 else:
-                    calls = [{"index": i, "id": f"call_{len(provider.requests)}_{i}",
-                              "type": "function",
-                              "function": {"name": name, "arguments": json.dumps(args)}}
-                             for i, (name, args) in enumerate(step)]
+                    calls = [
+                        {
+                            "index": i,
+                            "id": f"call_{len(provider.requests)}_{i}",
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                        for i, (name, args) in enumerate(step)
+                    ]
                     deltas = [{"role": "assistant", "content": None, "tool_calls": calls}]
                     finish = "tool_calls"
                 if not request.get("stream"):
                     message = dict(deltas[0])
-                    self._json({"id": "c1", "object": "chat.completion", "model": "m",
-                                "choices": [{"index": 0, "message": message,
-                                             "finish_reason": finish}], "usage": usage})
+                    self._json(
+                        {
+                            "id": "c1",
+                            "object": "chat.completion",
+                            "model": "m",
+                            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                            "usage": usage,
+                        }
+                    )
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                chunks = [{"id": "c1", "object": "chat.completion.chunk", "model": "m",
-                           "choices": [{"index": 0, "delta": d, "finish_reason": None}]}
-                          for d in deltas]
-                chunks.append({"id": "c1", "object": "chat.completion.chunk", "model": "m",
-                               "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-                               "usage": usage})
+                chunks = [
+                    {
+                        "id": "c1",
+                        "object": "chat.completion.chunk",
+                        "model": "m",
+                        "choices": [{"index": 0, "delta": d, "finish_reason": None}],
+                    }
+                    for d in deltas
+                ]
+                chunks.append(
+                    {
+                        "id": "c1",
+                        "object": "chat.completion.chunk",
+                        "model": "m",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                        "usage": usage,
+                    }
+                )
                 for chunk in chunks:
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -111,28 +134,51 @@ class Arena:
         self.project = self.root / "project"
         self.project.mkdir()
         self.config.mkdir()
-        self.env = dict(os.environ, MINIMAL_CONFIG_DIR=str(self.config),
-                        MINIMAL_DATA_DIR=str(self.data),
-                        XDG_STATE_HOME=str(self.root / "state"),
-                        XDG_RUNTIME_DIR=str(self.root / "run"))
+        self.env = dict(
+            os.environ,
+            MINIMAL_CONFIG_DIR=str(self.config),
+            MINIMAL_DATA_DIR=str(self.data),
+            XDG_STATE_HOME=str(self.root / "state"),
+            XDG_RUNTIME_DIR=str(self.root / "run"),
+        )
         try:
-            subprocess.run(["cmake", f"-DMINIMAL_SEED_SOURCE={self.source / 'bundled'}",
-                            f"-DMINIMAL_SEED_CONFIG_DIR={self.config}", "-P",
-                            str(self.source / "cmake" / "SeedConfig.cmake")],
-                           check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "cmake",
+                    f"-DMINIMAL_SEED_SOURCE={self.source / 'bundled'}",
+                    f"-DMINIMAL_SEED_CONFIG_DIR={self.config}",
+                    "-P",
+                    str(self.source / "cmake" / "SeedConfig.cmake"),
+                ],
+                check=True,
+                capture_output=True,
+            )
         except BaseException:
             shutil.rmtree(self.root, ignore_errors=True)
             raise
-        self.write("providers.json", {"providers": {"local": {
-            "backend": "openai", "url": f"http://127.0.0.1:{provider.port}/v1",
-            "models": {"m": {}}}}})
+        self.write(
+            "providers.json",
+            {
+                "providers": {
+                    "local": {
+                        "backend": "openai",
+                        "url": f"http://127.0.0.1:{provider.port}/v1",
+                        "models": {"m": {}},
+                    }
+                }
+            },
+        )
         settings = json.loads((self.config / "settings.json").read_text())
         settings["default_model"] = "local/m"
         self.write("settings.json", settings)
         # cost-tracker fetches pricing at startup; keep it off the network.
-        self.write("plugins.d/cost-tracker.json", {
-            "rate_sources": [{"format": "litellm", "url": "http://127.0.0.1:9/x"}],
-            "rates_fetch_timeout_ms": 200})
+        self.write(
+            "plugins.d/cost-tracker.json",
+            {
+                "rate_sources": [{"format": "litellm", "url": "http://127.0.0.1:9/x"}],
+                "rates_fetch_timeout_ms": 200,
+            },
+        )
         self.process: subprocess.Popen[bytes] | None = None
 
     def write(self, name: str, doc: Any) -> None:
@@ -145,8 +191,11 @@ class Arena:
         # pipe would block the server in write(2) and hang every RPC).
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
-                [str(self.server_bin), "--listen", str(self.socket)], env=self.env,
-                stdout=log, stderr=subprocess.STDOUT)
+                [str(self.server_bin), "--listen", str(self.socket)],
+                env=self.env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
         deadline = time.time() + 30
         while not self._accepting():
             if self.process.poll() is not None or time.time() > deadline:

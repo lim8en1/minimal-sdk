@@ -1,6 +1,6 @@
 """A typed result: the run ends by submitting a value of your dataclass.
 
-    uv run python examples/06_typed_result.py
+uv run python examples/06_typed_result.py
 """
 
 from __future__ import annotations
@@ -29,12 +29,14 @@ async def main() -> None:
     args = parse_args(__doc__)
     agent = AgentDefinition(
         prompt="You review one Python file. Read it with the read tool, then submit your "
-               "review: a verdict and one finding per bug, with its line number.",
-        tools=["read"])
+        "review: a verdict and one finding per bug, with its line number.",
+        tools=["read"],
+    )
     with Sandbox() as project:
         try:
-            review = await query_result("Review inventory.py.", Review,
-                                        options(args, project, agent=agent))
+            review = await query_result(
+                "Review inventory.py.", Review, options(args, project, agent=agent)
+            )
         except RunFailed as failure:
             expect(False, f"the run produced a review (it reported: {failure})")
             return

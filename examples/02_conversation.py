@@ -1,6 +1,6 @@
 """A multi-turn session: context carries across turns; fork it to try a branch.
 
-    uv run python examples/02_conversation.py
+uv run python examples/02_conversation.py
 """
 
 from __future__ import annotations

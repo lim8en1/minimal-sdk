@@ -1,6 +1,6 @@
 """One prompt, streamed: the smallest program (the SDK's `minimal run`).
 
-    uv run python examples/01_query.py
+uv run python examples/01_query.py
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ async def main() -> None:
     args = parse_args(__doc__)
     with Sandbox() as project:
         reply, result = "", None
-        async for message in query("In one sentence: what is a race condition?",
-                                   options(args, project)):
+        async for message in query(
+            "In one sentence: what is a race condition?", options(args, project)
+        ):
             show(message)
             if isinstance(message, AssistantMessage):
                 reply += message.text

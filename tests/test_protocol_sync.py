@@ -45,12 +45,22 @@ async def test_a_provider_retry_supersedes_the_failed_attempts_output(fake, opti
         se = cpb.StreamEvent
         await stream.send(stream_event=se(message_start=cpb.MessageStartEvent(model="m")))
         await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="half an ans")))
-        await stream.send(notice=pb.NoticeEvent(
-            message="retrying", retry=pb.ProviderRetry(
-                error=cpb.ErrorEvent(message="overloaded", http_status=529,
-                                     category=cpb.LLM_ERROR_CATEGORY_RATE_LIMIT,
-                                     is_retryable=True),
-                attempt=1, max_retries=3, delay_ms=500)))
+        await stream.send(
+            notice=pb.NoticeEvent(
+                message="retrying",
+                retry=pb.ProviderRetry(
+                    error=cpb.ErrorEvent(
+                        message="overloaded",
+                        http_status=529,
+                        category=cpb.LLM_ERROR_CATEGORY_RATE_LIMIT,
+                        is_retryable=True,
+                    ),
+                    attempt=1,
+                    max_retries=3,
+                    delay_ms=500,
+                ),
+            )
+        )
         await stream.send_all(text_reply("the full answer"))
         await stream.send(**turn_completed())
         await stream.drain()
@@ -100,8 +110,9 @@ async def test_a_guarded_turn_is_an_error_result(fake, options):
 async def test_resync_reports_whether_a_turn_is_in_flight(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(resync_required=pb.ResyncRequiredEvent(reason="overflow",
-                                                                 turn_in_flight=True))
+        await stream.send(
+            resync_required=pb.ResyncRequiredEvent(reason="overflow", turn_in_flight=True)
+        )
         await stream.send(resync_required=pb.ResyncRequiredEvent(reason="late_attach"))
         await stream.send(**turn_completed())
         await stream.drain()
@@ -148,14 +159,28 @@ async def test_run_limits_are_validated_before_sending(fake, options):
 async def test_event_fields_are_passed_through(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(tool_execution=cpb.ToolExecutionEvent(
-            tool_use_id="t", tool_name="script", started=True, started_at_unix_ms=42,
-            command_request_id="sdk-1"))
-        await stream.send(command_result=pb.CommandResult(
-            request_id="sdk-1", status=pb.COMMAND_STATUS_OK,
-            display=pb.COMMAND_DISPLAY_VIEW, view_hint="cost"))
-        await stream.send(compaction=pb.CompactionEvent(at_seq=7, boundary_seq=5, summary="s",
-                                                        trigger="auto", created_at_unix_ms=9))
+        await stream.send(
+            tool_execution=cpb.ToolExecutionEvent(
+                tool_use_id="t",
+                tool_name="script",
+                started=True,
+                started_at_unix_ms=42,
+                command_request_id="sdk-1",
+            )
+        )
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id="sdk-1",
+                status=pb.COMMAND_STATUS_OK,
+                display=pb.COMMAND_DISPLAY_VIEW,
+                view_hint="cost",
+            )
+        )
+        await stream.send(
+            compaction=pb.CompactionEvent(
+                at_seq=7, boundary_seq=5, summary="s", trigger="auto", created_at_unix_ms=9
+            )
+        )
         await stream.send(**turn_completed())
         await stream.drain()
 
@@ -178,11 +203,22 @@ async def test_event_fields_are_passed_through(fake, options):
 
 
 async def test_stored_blocks_and_commands_keep_their_fields(fake, options):
-    fake.service.stored["s9"] = [pb.StoredMessage(seq=0, message=cpb.Message(
-        role=cpb.ROLE_USER, content=[
-            cpb.ContentBlock(tool_result=cpb.ToolResultBlock(
-                tool_use_id="t", display_json='{"kind": "table"}')),
-            cpb.ContentBlock(thinking=cpb.ThinkingBlock(redacted=True))]))]
+    fake.service.stored["s9"] = [
+        pb.StoredMessage(
+            seq=0,
+            message=cpb.Message(
+                role=cpb.ROLE_USER,
+                content=[
+                    cpb.ContentBlock(
+                        tool_result=cpb.ToolResultBlock(
+                            tool_use_id="t", display_json='{"kind": "table"}'
+                        )
+                    ),
+                    cpb.ContentBlock(thinking=cpb.ThinkingBlock(redacted=True)),
+                ],
+            ),
+        )
+    ]
     async with MinimalClient(options) as client:
         page = await client.get_messages("s9")
         commands = await client.list_commands()

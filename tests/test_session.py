@@ -63,19 +63,39 @@ async def test_partial_messages_and_tool_use_assembly(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
         se = cpb.StreamEvent
-        await stream.send_all([
-            {"stream_event": se(message_start=cpb.MessageStartEvent(model="fake/m"))},
-            {"stream_event": se(tool_use_start=cpb.ToolUseStartEvent(
-                block_index=1, id="tu1", name="read_file"))},
-            {"stream_event": se(tool_use_input_delta=cpb.ToolUseInputDeltaEvent(
-                block_index=1, partial_json='{"path": "a'))},
-            {"stream_event": se(tool_use_input_delta=cpb.ToolUseInputDeltaEvent(
-                block_index=1, partial_json='.txt"}'))},
-            {"stream_event": se(text_delta=cpb.TextDeltaEvent(block_index=0, text="Reading"))},
-            {"stream_event": se(message_delta=cpb.MessageDeltaEvent(
-                stop_reason=cpb.STOP_REASON_TOOL_USE))},
-            {"stream_event": se(message_stop=cpb.MessageStopEvent())},
-        ])
+        await stream.send_all(
+            [
+                {"stream_event": se(message_start=cpb.MessageStartEvent(model="fake/m"))},
+                {
+                    "stream_event": se(
+                        tool_use_start=cpb.ToolUseStartEvent(
+                            block_index=1, id="tu1", name="read_file"
+                        )
+                    )
+                },
+                {
+                    "stream_event": se(
+                        tool_use_input_delta=cpb.ToolUseInputDeltaEvent(
+                            block_index=1, partial_json='{"path": "a'
+                        )
+                    )
+                },
+                {
+                    "stream_event": se(
+                        tool_use_input_delta=cpb.ToolUseInputDeltaEvent(
+                            block_index=1, partial_json='.txt"}'
+                        )
+                    )
+                },
+                {"stream_event": se(text_delta=cpb.TextDeltaEvent(block_index=0, text="Reading"))},
+                {
+                    "stream_event": se(
+                        message_delta=cpb.MessageDeltaEvent(stop_reason=cpb.STOP_REASON_TOOL_USE)
+                    )
+                },
+                {"stream_event": se(message_stop=cpb.MessageStopEvent())},
+            ]
+        )
         await stream.send_all(text_reply("done"))
         await stream.send(**turn_completed())
         await stream.drain()
@@ -86,8 +106,10 @@ async def test_partial_messages_and_tool_use_assembly(fake, options):
 
     assistant = [i for i in items if isinstance(i, AssistantMessage)]
     first = assistant[0]
-    assert first.content == [TextBlock("Reading"),
-                              ToolUseBlock("tu1", "read_file", {"path": "a.txt"})]
+    assert first.content == [
+        TextBlock("Reading"),
+        ToolUseBlock("tu1", "read_file", {"path": "a.txt"}),
+    ]
     assert first.stop_reason == "tool_use"
     assert assistant[1].text == "done"
     partial = [i for i in items if isinstance(i, StreamEvent)]
@@ -100,9 +122,15 @@ def _permission_script(grants=("bash:/usr/bin/make",)):
 
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(permission_request=pb.PermissionRequest(
-            request_id="p1", tool_name="bash", summary="$ make",
-            grants=[pb.GrantOffer(key=k, label=k) for k in grants], complete=True))
+        await stream.send(
+            permission_request=pb.PermissionRequest(
+                request_id="p1",
+                tool_name="bash",
+                summary="$ make",
+                grants=[pb.GrantOffer(key=k, label=k) for k in grants],
+                complete=True,
+            )
+        )
         response = await stream.recv_kind("permission_response")
         assert response.permission_response.request_id == "p1"  # answers the one asked
         responses.append(response.permission_response)
@@ -165,10 +193,14 @@ async def test_plugin_prompt_default_unavailable_and_answered(fake, options):
     async def script(stream: FakeStream) -> None:
         for _ in range(2):
             await stream.recv_kind("chat_turn")
-            await stream.send(plugin_prompt=pb.PluginPromptRequest(
-                request_id="q", kind="ask", payload_json='{"question": "color?"}'))
-            responses.append((await stream.recv_kind("plugin_prompt_response"))
-                             .plugin_prompt_response)
+            await stream.send(
+                plugin_prompt=pb.PluginPromptRequest(
+                    request_id="q", kind="ask", payload_json='{"question": "color?"}'
+                )
+            )
+            responses.append(
+                (await stream.recv_kind("plugin_prompt_response")).plugin_prompt_response
+            )
             await stream.send(**turn_completed())
         await stream.drain()
 
@@ -203,8 +235,9 @@ async def test_prompt_resolved_elsewhere_cancels_callback(fake, options):
 
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(permission_request=pb.PermissionRequest(request_id="p1",
-                                                                  tool_name="bash"))
+        await stream.send(
+            permission_request=pb.PermissionRequest(request_id="p1", tool_name="bash")
+        )
         await stream.recv_kind("set_paused")  # the test's signal: the callback is running
         await stream.send(prompt_resolved=pb.PromptResolvedEvent(request_id="p1"))
         await stream.send(**turn_completed())
@@ -302,8 +335,11 @@ async def test_subagent_messages_can_be_hidden(fake, options):
 async def test_errors_ride_on_result(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(error=cpb.ErrorEvent(
-            category=cpb.LLM_ERROR_CATEGORY_RATE_LIMIT, message="slow down", http_status=429))
+        await stream.send(
+            error=cpb.ErrorEvent(
+                category=cpb.LLM_ERROR_CATEGORY_RATE_LIMIT, message="slow down", http_status=429
+            )
+        )
         await stream.send(**turn_completed(stop=cpb.STOP_REASON_END_TURN))
         await stream.drain()
 
@@ -319,8 +355,11 @@ async def test_command_result_ends_response(fake, options):
         event = await stream.recv_kind("command")
         assert event.command.name == "compact"
         assert list(event.command.args.positional) == ["now"]
-        await stream.send(command_result=pb.CommandResult(
-            request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK, message="ok"))
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK, message="ok"
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -353,8 +392,9 @@ async def test_context_manager_terminates(fake, options):
         await session.query("a")
         await collect(session.receive_response())
         await session.query("b")
-        texts = [i.text async for i in session.receive_response()
-                 if isinstance(i, AssistantMessage)]
+        texts = [
+            i.text async for i in session.receive_response() if isinstance(i, AssistantMessage)
+        ]
         assert texts == ["echo: b"]
     assert fake.service.ends("s1") == [pb.EndSession.TERMINATE]
 
@@ -373,8 +413,7 @@ async def test_early_break_interrupts_and_terminates(fake, options):
         if isinstance(item, AssistantMessage):
             break
     await agen.aclose()
-    kinds = [e.WhichOneof("payload") for e in fake.service.client_events
-             if e.session_id == "s1"]
+    kinds = [e.WhichOneof("payload") for e in fake.service.client_events if e.session_id == "s1"]
     assert "cancel" in kinds
     assert fake.service.ends("s1") == [pb.EndSession.TERMINATE]
 
@@ -391,10 +430,19 @@ async def test_resume_sends_only_session_id(fake, options):
 
 async def test_get_messages_converts(fake, options):
     fake.service.stored["s9"] = [
-        pb.StoredMessage(seq=0, message=cpb.Message(role=cpb.ROLE_USER, content=[
-            cpb.ContentBlock(text=cpb.TextBlock(text="hi"))])),
-        pb.StoredMessage(seq=1, model="p/m", message=cpb.Message(
-            role=cpb.ROLE_ASSISTANT, content=[cpb.ContentBlock(text=cpb.TextBlock(text="yo"))])),
+        pb.StoredMessage(
+            seq=0,
+            message=cpb.Message(
+                role=cpb.ROLE_USER, content=[cpb.ContentBlock(text=cpb.TextBlock(text="hi"))]
+            ),
+        ),
+        pb.StoredMessage(
+            seq=1,
+            model="p/m",
+            message=cpb.Message(
+                role=cpb.ROLE_ASSISTANT, content=[cpb.ContentBlock(text=cpb.TextBlock(text="yo"))]
+            ),
+        ),
     ]
     async with MinimalClient(options) as client:
         page = await client.get_messages("s9")
@@ -528,8 +576,11 @@ async def test_command_arguments_keep_their_quoting(fake, options):
     async def script(stream: FakeStream) -> None:
         event = await stream.recv_kind("command")
         raw.append(event.command.args.raw)
-        await stream.send(command_result=pb.CommandResult(request_id=event.command.request_id,
-                                                          status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -579,17 +630,18 @@ async def test_prompt_ids_are_per_session_so_a_childs_resolve_spares_the_parent(
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
         await stream.send(**launched("kid"))
-        await stream.send(permission_request=pb.PermissionRequest(request_id="perm-1",
-                                                                  tool_name="parent_tool"))
-        parent_answer.append((await stream.recv_kind("permission_response"))
-                             .permission_response)
+        await stream.send(
+            permission_request=pb.PermissionRequest(request_id="perm-1", tool_name="parent_tool")
+        )
+        parent_answer.append((await stream.recv_kind("permission_response")).permission_response)
         await stream.send(**turn_completed())
         await stream.send(session_idle=pb.SessionIdleEvent())
         await stream.drain()
 
     async def child(stream: FakeStream) -> None:
-        await stream.send(permission_request=pb.PermissionRequest(request_id="perm-1",
-                                                                  tool_name="child_tool"))
+        await stream.send(
+            permission_request=pb.PermissionRequest(request_id="perm-1", tool_name="child_tool")
+        )
         await asyncio.sleep(0.1)
         # another client answered the CHILD's perm-1
         await stream.send(prompt_resolved=pb.PromptResolvedEvent(request_id="perm-1"))
@@ -636,12 +688,15 @@ async def test_unusable_callback_results_still_answer_the_server(fake, options):
 
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
-        await stream.send(plugin_prompt=pb.PluginPromptRequest(request_id="q1", kind="ask",
-                                                                payload_json="{}"))
+        await stream.send(
+            plugin_prompt=pb.PluginPromptRequest(request_id="q1", kind="ask", payload_json="{}")
+        )
         answers.append((await stream.recv_kind("plugin_prompt_response")).plugin_prompt_response)
-        await stream.send(permission_request=pb.PermissionRequest(
-            request_id="p1", tool_name="bash",
-            grants=[pb.GrantOffer(key="k", label="k")]))
+        await stream.send(
+            permission_request=pb.PermissionRequest(
+                request_id="p1", tool_name="bash", grants=[pb.GrantOffer(key="k", label="k")]
+            )
+        )
         answers.append((await stream.recv_kind("permission_response")).permission_response)
         await stream.send(**turn_completed())
         await stream.drain()
@@ -659,25 +714,37 @@ async def test_unusable_callback_results_still_answer_the_server(fake, options):
     assert list(answers[1].granted_keys) == []
 
 
-@pytest.mark.parametrize(("answer", "expected"), [
-    (lambda request: "yes", "yes"),          # a listed option
-    (lambda request: "maybe", ""),           # not an option: declined
-    (None, ""),                              # no callback: declined
-    (lambda request: 1 / 0, ""),             # the callback raises: declined, still answered
-])
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (lambda request: "yes", "yes"),  # a listed option
+        (lambda request: "maybe", ""),  # not an option: declined
+        (None, ""),  # no callback: declined
+        (lambda request: 1 / 0, ""),  # the callback raises: declined, still answered
+    ],
+)
 async def test_confirmation_answers(fake, options, answer, expected):
     seen: list[ConfirmationRequest] = []
     chosen: list[str] = []
 
     async def script(stream: FakeStream) -> None:
         event = await stream.recv_kind("command")
-        await stream.send(confirmation_request=pb.ConfirmationRequest(
-            request_id="confirm-1", kind="command_confirmation", title="Really?",
-            options=["yes", "no"]))
-        chosen.append((await stream.recv_kind("confirmation_response"))
-                      .confirmation_response.chosen_option)
-        await stream.send(command_result=pb.CommandResult(request_id=event.command.request_id,
-                                                          status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            confirmation_request=pb.ConfirmationRequest(
+                request_id="confirm-1",
+                kind="command_confirmation",
+                title="Really?",
+                options=["yes", "no"],
+            )
+        )
+        chosen.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.chosen_option
+        )
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         await stream.drain()
 
     def callback(request):
@@ -710,8 +777,17 @@ async def test_session_controls_send_the_right_events(fake, options):
         await session.close("detach")
     sent = [e for e in fake.service.client_events if e.session_id == "s1"]
     kinds = [e.WhichOneof("payload") for e in sent]
-    assert kinds == ["attach", "cancel_queued_turn", "set_paused", "set_run_mode",
-                     "background_tools", "rewind", "rewind", "rewind", "end_session"]
+    assert kinds == [
+        "attach",
+        "cancel_queued_turn",
+        "set_paused",
+        "set_run_mode",
+        "background_tools",
+        "rewind",
+        "rewind",
+        "rewind",
+        "end_session",
+    ]
     assert sent[0].attach.mode == pb.Attach.DRIVER
     assert sent[1].cancel_queued_turn.turn_id == 7
     assert sent[2].set_paused.paused

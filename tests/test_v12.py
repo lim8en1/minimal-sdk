@@ -41,12 +41,14 @@ async def foreign_turn(stream: FakeStream, text: str, *, prompt: bool = False) -
     ids = stream.service.turn_ids
     ids[stream.session_id] = ids.get(stream.session_id, 0) + 1
     tid = ids[stream.session_id]
-    await stream.send(turn_queued=pb.TurnQueuedEvent(turn_id=tid, text=text,
-                                                     request_id="someone-else"))
+    await stream.send(
+        turn_queued=pb.TurnQueuedEvent(turn_id=tid, text=text, request_id="someone-else")
+    )
     await stream.send(turn_started=pb.TurnStartedEvent(turn_id=tid))
     if prompt:
-        await stream.send(permission_request=pb.PermissionRequest(request_id="perm-foreign",
-                                                                  tool_name="bash"))
+        await stream.send(
+            permission_request=pb.PermissionRequest(request_id="perm-foreign", tool_name="bash")
+        )
     await stream.send_all(text_reply(text))
     await stream.send(**turn_completed())
 
@@ -60,7 +62,7 @@ async def test_a_response_skips_another_clients_turns_before_and_after(fake, opt
     async def script(stream: FakeStream) -> None:
         stream.auto_turn = False
         event = await stream.recv_kind("chat_turn")
-        await foreign_turn(stream, "theirs before", prompt=True)   # runs ahead of ours
+        await foreign_turn(stream, "theirs before", prompt=True)  # runs ahead of ours
         tid = await stream.announce_turn(event)
         await stream.send_all(text_reply("ours"))
         await stream.send(**turn_completed())
@@ -94,8 +96,9 @@ async def test_a_turn_started_before_its_acceptance_is_still_ours(fake, options)
         event = await stream.recv_kind("chat_turn")
         # The worker starts it before TurnQueued names it (an idle worker).
         await stream.send(turn_started=pb.TurnStartedEvent(turn_id=1))
-        await stream.send(turn_queued=pb.TurnQueuedEvent(
-            turn_id=1, request_id=event.chat_turn.request_id))
+        await stream.send(
+            turn_queued=pb.TurnQueuedEvent(turn_id=1, request_id=event.chat_turn.request_id)
+        )
         await stream.send_all(text_reply("early"))
         await stream.send(**turn_completed())
         await stream.drain()
@@ -113,8 +116,11 @@ async def test_a_refused_turn_raises(fake, options):
     async def script(stream: FakeStream) -> None:
         stream.auto_turn = False
         event = await stream.recv_kind("chat_turn")
-        await stream.send(error=cpb.ErrorEvent(message="unknown model 'nope/x'",
-                                               request_id=event.chat_turn.request_id))
+        await stream.send(
+            error=cpb.ErrorEvent(
+                message="unknown model 'nope/x'", request_id=event.chat_turn.request_id
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -205,8 +211,8 @@ async def test_owned_runs_are_attached_once_unowned_never(fake, options):
     async def parent(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")
         await stream.send(**launched("kid"))
-        await stream.send(**launched("kid"))                      # announced again: same run
-        await stream.send(**launched("tool-run", owned=False))     # a run with its own client
+        await stream.send(**launched("kid"))  # announced again: same run
+        await stream.send(**launched("tool-run", owned=False))  # a run with its own client
         await asyncio.sleep(0.3)
         await stream.send_all(text_reply("parent done"))
         await stream.send(**turn_completed())
@@ -261,13 +267,22 @@ async def test_confirmations_default_to_the_safe_option(fake, options):
 
     async def script(stream: FakeStream) -> None:
         event = await stream.recv_kind("command")
-        await stream.send(confirmation_request=pb.ConfirmationRequest(
-            request_id="confirm-1", title="Clear?", options=["clear", "keep"],
-            safe_option="keep"))
-        chosen.append((await stream.recv_kind("confirmation_response"))
-                      .confirmation_response.chosen_option)
-        await stream.send(command_result=pb.CommandResult(request_id=event.command.request_id,
-                                                          status=pb.COMMAND_STATUS_OK))
+        await stream.send(
+            confirmation_request=pb.ConfirmationRequest(
+                request_id="confirm-1",
+                title="Clear?",
+                options=["clear", "keep"],
+                safe_option="keep",
+            )
+        )
+        chosen.append(
+            (await stream.recv_kind("confirmation_response")).confirmation_response.chosen_option
+        )
+        await stream.send(
+            command_result=pb.CommandResult(
+                request_id=event.command.request_id, status=pb.COMMAND_STATUS_OK
+            )
+        )
         await stream.drain()
 
     fake.service.scripts["s1"] = script
@@ -286,11 +301,15 @@ async def test_a_prompt_replayed_after_a_resync_is_answered_once(fake, options):
         await stream.recv_kind("chat_turn")
         prompt = pb.PermissionRequest(request_id="perm-1", tool_name="bash")
         await stream.send(permission_request=prompt)
-        await stream.send(resync_required=pb.ResyncRequiredEvent(
-            reason="late_attach", snapshot=pb.ResyncSnapshot(open_prompts=["perm-1"])))
+        await stream.send(
+            resync_required=pb.ResyncRequiredEvent(
+                reason="late_attach", snapshot=pb.ResyncSnapshot(open_prompts=["perm-1"])
+            )
+        )
         await stream.send(permission_request=prompt)  # the replay
-        answers.append((await stream.recv_kind("permission_response"))
-                       .permission_response.request_id)
+        answers.append(
+            (await stream.recv_kind("permission_response")).permission_response.request_id
+        )
         await asyncio.sleep(0.3)
         await stream.send(**turn_completed())
         while (e := await stream.recv()) is not None:
@@ -349,8 +368,9 @@ async def test_a_draining_server_with_no_successor_is_unavailable(fake, options,
 async def test_a_lost_toolset_race_fails_loudly(fake, options):
     tools = fake.service.sdk_tools
     tools.enabled = True
-    tools.lose_race = ("toolset 'calc' is already served, with different tools, "
-                       "by another SDK client")
+    tools.lose_race = (
+        "toolset 'calc' is already served, with different tools, by another SDK client"
+    )
     options.toolsets = [Toolset("calc", [])]
     with pytest.raises(PluginRefused, match="already served"):
         async with MinimalClient(options):

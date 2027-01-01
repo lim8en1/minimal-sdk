@@ -39,12 +39,15 @@ SANDBOX_FILES = {
 }
 
 
-def parse_args(description: str,
-               extra: Callable[[argparse.ArgumentParser], None] | None = None
-               ) -> argparse.Namespace:
+def parse_args(
+    description: str, extra: Callable[[argparse.ArgumentParser], None] | None = None
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--model", default=None,
-                        help="a model from your providers.json (default: the server's default)")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="a model from your providers.json (default: the server's default)",
+    )
     parser.add_argument("--server", default=None)
     parser.add_argument("--keep", action="store_true", help="keep the sessions afterwards")
     if extra is not None:
@@ -67,8 +70,9 @@ class Sandbox:
 
 def options(args: argparse.Namespace, cwd: Path, **overrides: Any) -> Options:
     """Options for an example run: its model, the sandbox, scratch (or keep) retention."""
-    base: dict[str, Any] = dict(model=args.model, server=args.server, cwd=cwd,
-                                retention="keep" if args.keep else "scratch")
+    base: dict[str, Any] = dict(
+        model=args.model, server=args.server, cwd=cwd, retention="keep" if args.keep else "scratch"
+    )
     base.update(overrides)
     return Options(**base)
 
@@ -85,8 +89,10 @@ def show(message: Any, *, indent: str = "") -> None:
     elif isinstance(message, ResultMessage):
         stop = f", stopped by {message.stop}" if message.stop else ""
         errors = f", errors: {message.errors}" if message.errors else ""
-        print(f"{indent}[{message.stop_reason}; {message.usage.input_tokens} in / "
-              f"{message.usage.output_tokens} out{stop}{errors}]")
+        print(
+            f"{indent}[{message.stop_reason}; {message.usage.input_tokens} in / "
+            f"{message.usage.output_tokens} out{stop}{errors}]"
+        )
 
 
 def expect(condition: bool, what: str) -> None:
