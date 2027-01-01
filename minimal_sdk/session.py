@@ -105,6 +105,10 @@ class SessionInfo:
     origin: str = ""  # interactive | headless | fork | subagent
     child_count: int = 0
     launched_count: int = 0
+    # GetSession only (0 elsewhere): every session a delete takes with this
+    # one, recursively, and of those the runs keep_launched keeps.
+    subtree_count: int = 0
+    subtree_launched_count: int = 0
     # what it is doing / how it ended
     live_state: str = "unspecified"
     pending_prompt_kind: str = ""
@@ -149,6 +153,8 @@ class SessionInfo:
             s.origin,
             s.child_count,
             s.launched_count,
+            s.subtree_count,
+            s.subtree_launched_count,
             _convert.enum_name(pb.SessionLiveState, s.live_state, "SESSION_LIVE_STATE_"),
             s.pending_prompt_kind,
             outcome,

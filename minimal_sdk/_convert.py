@@ -319,6 +319,7 @@ def server_event(ev: pb.ServerEvent, assembler: Assembler, *, partial: bool) -> 
                 c.result_failure or None,
                 stop_plugin=c.stop_plugin,
                 stop_code=c.stop_code,
+                fallback_model=c.fallback_model,
             )
         )
     elif kind == "background_task":
@@ -370,7 +371,15 @@ def server_event(ev: pb.ServerEvent, assembler: Assembler, *, partial: bool) -> 
                 n.retry.max_retries,
                 n.retry.delay_ms,
             )
-        out.append(t.Notice(sid, n.message, retry))
+        fallback = None
+        if n.HasField("fallback"):
+            # As for a retry: the other model streams its response anew.
+            assembler.discard()
+            f = n.fallback
+            fallback = t.ProviderFallback(
+                error_event(sid, f.error), f.from_model, f.to_model, f.index, f.count
+            )
+        out.append(t.Notice(sid, n.message, retry, fallback))
     elif kind == "turn_queued":
         out.append(turn_queued(sid, ev.turn_queued))
     elif kind == "turn_canceled":

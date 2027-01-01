@@ -476,7 +476,7 @@ class SessionMetadataEvent(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., agent_preset: _Optional[str] = ..., model: _Optional[str] = ..., permission_mode: _Optional[str] = ..., context_window_tokens: _Optional[int] = ..., paused: _Optional[bool] = ..., retention_class: _Optional[str] = ..., retention_source: _Optional[str] = ..., retention_seconds: _Optional[int] = ..., retention_unknown: _Optional[bool] = ..., agent_preset_display_name: _Optional[str] = ...) -> None: ...
 
 class TurnCompletedEvent(_message.Message):
-    __slots__ = ("stop_reason", "usage", "hit_max_turns", "usage_estimated", "result_json", "result_failure", "stop_plugin", "stop_code")
+    __slots__ = ("stop_reason", "usage", "hit_max_turns", "usage_estimated", "result_json", "result_failure", "stop_plugin", "stop_code", "fallback_model")
     STOP_REASON_FIELD_NUMBER: _ClassVar[int]
     USAGE_FIELD_NUMBER: _ClassVar[int]
     HIT_MAX_TURNS_FIELD_NUMBER: _ClassVar[int]
@@ -485,6 +485,7 @@ class TurnCompletedEvent(_message.Message):
     RESULT_FAILURE_FIELD_NUMBER: _ClassVar[int]
     STOP_PLUGIN_FIELD_NUMBER: _ClassVar[int]
     STOP_CODE_FIELD_NUMBER: _ClassVar[int]
+    FALLBACK_MODEL_FIELD_NUMBER: _ClassVar[int]
     stop_reason: _common_pb2.StopReason
     usage: _common_pb2.Usage
     hit_max_turns: bool
@@ -493,7 +494,8 @@ class TurnCompletedEvent(_message.Message):
     result_failure: str
     stop_plugin: str
     stop_code: str
-    def __init__(self, stop_reason: _Optional[_Union[_common_pb2.StopReason, str]] = ..., usage: _Optional[_Union[_common_pb2.Usage, _Mapping]] = ..., hit_max_turns: _Optional[bool] = ..., usage_estimated: _Optional[bool] = ..., result_json: _Optional[str] = ..., result_failure: _Optional[str] = ..., stop_plugin: _Optional[str] = ..., stop_code: _Optional[str] = ...) -> None: ...
+    fallback_model: str
+    def __init__(self, stop_reason: _Optional[_Union[_common_pb2.StopReason, str]] = ..., usage: _Optional[_Union[_common_pb2.Usage, _Mapping]] = ..., hit_max_turns: _Optional[bool] = ..., usage_estimated: _Optional[bool] = ..., result_json: _Optional[str] = ..., result_failure: _Optional[str] = ..., stop_plugin: _Optional[str] = ..., stop_code: _Optional[str] = ..., fallback_model: _Optional[str] = ...) -> None: ...
 
 class BackgroundTaskEvent(_message.Message):
     __slots__ = ("tool_use_id", "command", "state", "tool_name")
@@ -564,12 +566,14 @@ class PromptResolvedEvent(_message.Message):
     def __init__(self, request_id: _Optional[str] = ...) -> None: ...
 
 class NoticeEvent(_message.Message):
-    __slots__ = ("message", "retry")
+    __slots__ = ("message", "retry", "fallback")
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETRY_FIELD_NUMBER: _ClassVar[int]
+    FALLBACK_FIELD_NUMBER: _ClassVar[int]
     message: str
     retry: ProviderRetry
-    def __init__(self, message: _Optional[str] = ..., retry: _Optional[_Union[ProviderRetry, _Mapping]] = ...) -> None: ...
+    fallback: ProviderFallback
+    def __init__(self, message: _Optional[str] = ..., retry: _Optional[_Union[ProviderRetry, _Mapping]] = ..., fallback: _Optional[_Union[ProviderFallback, _Mapping]] = ...) -> None: ...
 
 class ProviderRetry(_message.Message):
     __slots__ = ("error", "attempt", "max_retries", "delay_ms")
@@ -582,6 +586,20 @@ class ProviderRetry(_message.Message):
     max_retries: int
     delay_ms: int
     def __init__(self, error: _Optional[_Union[_common_pb2.ErrorEvent, _Mapping]] = ..., attempt: _Optional[int] = ..., max_retries: _Optional[int] = ..., delay_ms: _Optional[int] = ...) -> None: ...
+
+class ProviderFallback(_message.Message):
+    __slots__ = ("error", "from_model", "to_model", "index", "count")
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    FROM_MODEL_FIELD_NUMBER: _ClassVar[int]
+    TO_MODEL_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    COUNT_FIELD_NUMBER: _ClassVar[int]
+    error: _common_pb2.ErrorEvent
+    from_model: str
+    to_model: str
+    index: int
+    count: int
+    def __init__(self, error: _Optional[_Union[_common_pb2.ErrorEvent, _Mapping]] = ..., from_model: _Optional[str] = ..., to_model: _Optional[str] = ..., index: _Optional[int] = ..., count: _Optional[int] = ...) -> None: ...
 
 class ServerEvent(_message.Message):
     __slots__ = ("session_id", "stream_event", "tool_execution", "tool_output_delta", "permission_request", "confirmation_request", "command_result", "session_metadata", "error", "turn_completed", "background_task", "session_rewound", "session_ended", "resync_required", "prompt_resolved", "plugin_prompt", "turn_queued", "turn_canceled", "compaction", "turn_started", "session_idle", "notice", "session_launched", "session_launch_ended")
@@ -752,7 +770,7 @@ class SuggestPathsResponse(_message.Message):
     def __init__(self, paths: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SessionSummary(_message.Message):
-    __slots__ = ("session_id", "name", "agent_preset", "project_root", "message_count", "created_at_unix_ms", "updated_at_unix_ms", "is_live", "forked_from_session_id", "model", "launched_by_session_id", "origin", "retention_class", "retention_source", "expires_at_unix_ms", "retention_unknown", "pruned_at_unix_ms", "child_count", "outcome", "group_id", "group_name", "group_project_root", "launched_count", "group_title", "live_state", "pending_prompt_kind", "root_session_id", "depth")
+    __slots__ = ("session_id", "name", "agent_preset", "project_root", "message_count", "created_at_unix_ms", "updated_at_unix_ms", "is_live", "forked_from_session_id", "model", "launched_by_session_id", "origin", "retention_class", "retention_source", "expires_at_unix_ms", "retention_unknown", "pruned_at_unix_ms", "child_count", "outcome", "group_id", "group_name", "group_project_root", "launched_count", "group_title", "live_state", "pending_prompt_kind", "root_session_id", "depth", "subtree_count", "subtree_launched_count")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     AGENT_PRESET_FIELD_NUMBER: _ClassVar[int]
@@ -781,6 +799,8 @@ class SessionSummary(_message.Message):
     PENDING_PROMPT_KIND_FIELD_NUMBER: _ClassVar[int]
     ROOT_SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     DEPTH_FIELD_NUMBER: _ClassVar[int]
+    SUBTREE_COUNT_FIELD_NUMBER: _ClassVar[int]
+    SUBTREE_LAUNCHED_COUNT_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     name: str
     agent_preset: str
@@ -809,7 +829,9 @@ class SessionSummary(_message.Message):
     pending_prompt_kind: str
     root_session_id: str
     depth: int
-    def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., agent_preset: _Optional[str] = ..., project_root: _Optional[str] = ..., message_count: _Optional[int] = ..., created_at_unix_ms: _Optional[int] = ..., updated_at_unix_ms: _Optional[int] = ..., is_live: _Optional[bool] = ..., forked_from_session_id: _Optional[str] = ..., model: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., origin: _Optional[str] = ..., retention_class: _Optional[str] = ..., retention_source: _Optional[str] = ..., expires_at_unix_ms: _Optional[int] = ..., retention_unknown: _Optional[bool] = ..., pruned_at_unix_ms: _Optional[int] = ..., child_count: _Optional[int] = ..., outcome: _Optional[_Union[RunOutcome, _Mapping]] = ..., group_id: _Optional[str] = ..., group_name: _Optional[str] = ..., group_project_root: _Optional[str] = ..., launched_count: _Optional[int] = ..., group_title: _Optional[str] = ..., live_state: _Optional[_Union[SessionLiveState, str]] = ..., pending_prompt_kind: _Optional[str] = ..., root_session_id: _Optional[str] = ..., depth: _Optional[int] = ...) -> None: ...
+    subtree_count: int
+    subtree_launched_count: int
+    def __init__(self, session_id: _Optional[str] = ..., name: _Optional[str] = ..., agent_preset: _Optional[str] = ..., project_root: _Optional[str] = ..., message_count: _Optional[int] = ..., created_at_unix_ms: _Optional[int] = ..., updated_at_unix_ms: _Optional[int] = ..., is_live: _Optional[bool] = ..., forked_from_session_id: _Optional[str] = ..., model: _Optional[str] = ..., launched_by_session_id: _Optional[str] = ..., origin: _Optional[str] = ..., retention_class: _Optional[str] = ..., retention_source: _Optional[str] = ..., expires_at_unix_ms: _Optional[int] = ..., retention_unknown: _Optional[bool] = ..., pruned_at_unix_ms: _Optional[int] = ..., child_count: _Optional[int] = ..., outcome: _Optional[_Union[RunOutcome, _Mapping]] = ..., group_id: _Optional[str] = ..., group_name: _Optional[str] = ..., group_project_root: _Optional[str] = ..., launched_count: _Optional[int] = ..., group_title: _Optional[str] = ..., live_state: _Optional[_Union[SessionLiveState, str]] = ..., pending_prompt_kind: _Optional[str] = ..., root_session_id: _Optional[str] = ..., depth: _Optional[int] = ..., subtree_count: _Optional[int] = ..., subtree_launched_count: _Optional[int] = ...) -> None: ...
 
 class SessionCursor(_message.Message):
     __slots__ = ("updated_at_unix_ms", "session_id")

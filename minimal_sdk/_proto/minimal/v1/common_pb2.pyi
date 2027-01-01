@@ -37,6 +37,7 @@ class LlmErrorCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     LLM_ERROR_CATEGORY_AUTH_ERROR: _ClassVar[LlmErrorCategory]
     LLM_ERROR_CATEGORY_REQUEST_ERROR: _ClassVar[LlmErrorCategory]
     LLM_ERROR_CATEGORY_PARSE_ERROR: _ClassVar[LlmErrorCategory]
+    LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE: _ClassVar[LlmErrorCategory]
 ROLE_UNSPECIFIED: Role
 ROLE_USER: Role
 ROLE_ASSISTANT: Role
@@ -58,6 +59,7 @@ LLM_ERROR_CATEGORY_SERVER_ERROR: LlmErrorCategory
 LLM_ERROR_CATEGORY_AUTH_ERROR: LlmErrorCategory
 LLM_ERROR_CATEGORY_REQUEST_ERROR: LlmErrorCategory
 LLM_ERROR_CATEGORY_PARSE_ERROR: LlmErrorCategory
+LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE: LlmErrorCategory
 
 class TextBlock(_message.Message):
     __slots__ = ("text",)

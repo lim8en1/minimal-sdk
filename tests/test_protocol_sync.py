@@ -77,6 +77,46 @@ async def test_a_provider_retry_supersedes_the_failed_attempts_output(fake, opti
     assert not result.is_error and not result.errors
 
 
+async def test_a_model_fallback_supersedes_the_failed_attempt_and_is_reported(fake, options):
+    async def script(stream: FakeStream) -> None:
+        await stream.recv_kind("chat_turn")
+        se = cpb.StreamEvent
+        await stream.send(stream_event=se(message_start=cpb.MessageStartEvent(model="m")))
+        await stream.send(stream_event=se(text_delta=cpb.TextDeltaEvent(text="half an ans")))
+        await stream.send(
+            notice=pb.NoticeEvent(
+                message="falling back",
+                fallback=pb.ProviderFallback(
+                    error=cpb.ErrorEvent(
+                        message="gone", category=cpb.LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE
+                    ),
+                    from_model="a/big",
+                    to_model="b/small",
+                    index=1,
+                    count=2,
+                ),
+            )
+        )
+        await stream.send_all(text_reply("the full answer"))
+        await stream.send(**turn_completed(fallback_model="b/small"))
+        await stream.drain()
+
+    items = await run_turn(options, fake, script)
+    assert [i.text for i in items if isinstance(i, AssistantMessage)] == ["the full answer"]
+    fallback = next(i for i in items if isinstance(i, Notice)).fallback
+    assert fallback is not None
+    assert (fallback.from_model, fallback.to_model, fallback.index, fallback.count) == (
+        "a/big",
+        "b/small",
+        1,
+        2,
+    )
+    assert fallback.error.category == "model_unavailable"
+    result = items[-1]
+    assert isinstance(result, ResultMessage) and result.fallback_model == "b/small"
+    assert not result.is_error
+
+
 async def test_a_plain_notice_keeps_the_open_message(fake, options):
     async def script(stream: FakeStream) -> None:
         await stream.recv_kind("chat_turn")

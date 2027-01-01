@@ -159,6 +159,10 @@ class ResultMessage:
     # stable stop code (e.g. "cost-tracker", "run_budget") -- match on these.
     stop_plugin: str = ""
     stop_code: str = ""
+    # "<provider>/<model>" of the fallback model that served the turn, when
+    # the session's own model failed (settings.json fallback_models); empty
+    # when it did not. The run still succeeded, degraded.
+    fallback_model: str = ""
     # query(..., output_type=T): the result converted to T.
     output: Any = None
 
@@ -312,18 +316,33 @@ class ProviderRetry:
 
 
 @dataclass
+class ProviderFallback:
+    """The turn's model failed past its retries (or is unavailable), and the
+    turn continues on another one (settings.json `fallback_models`): fallback
+    `index` of `count`."""
+
+    error: ErrorEvent
+    from_model: str
+    to_model: str
+    index: int
+    count: int
+
+
+@dataclass
 class Notice:
     """Information, not a failure.
 
-    With `retry` set it announces a provider retry: whatever the failed
-    attempt streamed is superseded. The SDK drops that attempt's unfinished
-    AssistantMessage itself; raw StreamEvents already yielded
-    (include_partial_messages) are not retracted, so discard them here.
+    With `retry` (a provider retry) or `fallback` (the turn moves to another
+    model) set, whatever the failed attempt streamed is superseded. The SDK
+    drops that attempt's unfinished AssistantMessage itself; raw StreamEvents
+    already yielded (include_partial_messages) are not retracted, so discard
+    them here.
     """
 
     session_id: str
     message: str
     retry: ProviderRetry | None = None
+    fallback: ProviderFallback | None = None
 
 
 @dataclass
@@ -644,6 +663,7 @@ __all__ = [
     "ResyncRequired",
     "SessionIdle",
     "ProviderRetry",
+    "ProviderFallback",
     "SessionEndedEvent",
     "Message",
     "GrantOffer",
