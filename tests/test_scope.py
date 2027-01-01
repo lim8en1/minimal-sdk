@@ -1,4 +1,5 @@
-"""A 1:1 port of minimal v1.2.0's tests/own_turn_scope_test.cpp (Catch2) to pytest.
+"""A 1:1 port of minimal's tests/own_turn_scope_test.cpp (Catch2) to pytest:
+v1.2.0's cases, plus those main added later.
 
 Unit tier for OwnTurnScope: which of a shared session's events are one
 headless run's own. Pure state, fed the events a live session's stream
@@ -486,3 +487,38 @@ def test_the_runs_turn_run_whole_before_its_acceptance_is_done_not_waited_on():
     assert not two.observe(Started(4))
     assert two.observe(Queued(4, "mine"))
     assert two.in_turn
+
+
+# -- ported from minimal main (after v1.2.0): Repair keeps a known end --------------
+
+
+def test_a_gap_after_a_refused_or_withdrawn_end_leaves_that_end_as_it_was__refused():
+    scope = OwnTurnScope("mine")
+    scope.submitted()
+    assert scope.observe(Error("mine"))
+    scope.observe(Gap(True, 2))
+    assert scope.finished
+    assert not scope.ended_in_gap
+
+
+def test_a_gap_after_a_refused_or_withdrawn_end_leaves_that_end_as_it_was__withdrawn():
+    scope = OwnTurnScope("mine")
+    scope.submitted()
+    assert scope.observe(Queued(3, "mine"))
+    canceled = pb.ServerEvent()
+    canceled.turn_canceled.turn_id = 3
+    canceled.turn_canceled.removed = True
+    assert scope.observe(canceled)
+    scope.observe(Gap(False))
+    assert scope.withdrawn
+    assert not scope.ended_in_gap
+
+
+def test_a_gap_after_a_refused_or_withdrawn_end_leaves_that_end_as_it_was__session_ended():
+    scope = OwnTurnScope("mine")
+    scope.submitted()
+    ended = pb.ServerEvent()
+    ended.session_ended.SetInParent()
+    assert scope.observe(ended)
+    scope.observe(Gap(False))
+    assert not scope.ended_in_gap

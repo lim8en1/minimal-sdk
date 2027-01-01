@@ -32,7 +32,7 @@ async def collect(agen):
 
 
 async def test_watch_reads_everything_and_promote_takes_over(live, provider):
-    provider.script.extend(["driven by A", "driven by the watcher"])
+    provider.script.extend(["driven by A", "driven by the watcher", "A again"])
     async with MinimalClient(live) as a, MinimalClient(live) as w:
         session = await a.create_session()
         watched = await w.watch(session.session_id)
@@ -56,6 +56,11 @@ async def test_watch_reads_everything_and_promote_takes_over(live, provider):
         assert [i.text for i in mine if isinstance(i, AssistantMessage) and i.text] == [
             "driven by the watcher"]
         await watched.close()          # detaches: an observer-turned-guest stops nothing
+        # Still live, so A drives on: the watcher's close ended nothing.
+        await session.query("still there?")
+        again = await collect(session.receive_response())
+        assert [i.text for i in again if isinstance(i, AssistantMessage) and i.text] == [
+            "A again"]
         await session.close("detach")
 
 

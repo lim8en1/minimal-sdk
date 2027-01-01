@@ -53,11 +53,12 @@ async def test_a_watched_session_is_read_only_until_promoted(fake, options):
         await asyncio.sleep(0.1)
         await watched.promote()
         assert not watched.observing
-        await watched.close("terminate")  # promoted: a guest's close
+        await watched.close()  # promoted: a guest, so the default detaches
     attaches = [e.attach.mode for e in fake.service.client_events
                 if e.WhichOneof("payload") == "attach"]
     assert attaches == [pb.Attach.OBSERVER, pb.Attach.DRIVER]
     assert answered == []  # an observer answers nothing
+    assert fake.service.ends("live-1") == [pb.EndSession.DETACH]
 
 
 async def test_closing_an_observer_always_detaches(fake, options):

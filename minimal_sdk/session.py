@@ -45,6 +45,16 @@ if TYPE_CHECKING:
 log = logging.getLogger("minimal_sdk")
 
 DRAIN_TIMEOUT = 5.0
+# How long watch() waits for the server to confirm the observer (its
+# late_attach notice) before returning anyway.
+WATCH_SYNC_TIMEOUT = 5.0
+# After a gap, a switch the snapshot no longer lists was answered inside it:
+# its CommandResult is lost. Only switches sent at least SWITCH_SENT_GRACE
+# before the notice count (one still in flight may simply not be accepted
+# yet), and their result may still be queued right behind the notice, so
+# they fail only if none arrives within SWITCH_RESULT_GRACE.
+SWITCH_SENT_GRACE = 1.0
+SWITCH_RESULT_GRACE = 2.0
 MAX_SETTLED_SUBMISSIONS = 32
 _END = object()
 
@@ -276,11 +286,13 @@ class _Stream:
                     log.exception("minimal_sdk: handling an event for %s failed",
                                   self.session_id)
                     self.session._enqueue(t.ErrorEvent(
-                        self.session_id, f"the SDK failed to handle an event: {error}", "sdk"))
+                        self.session_id, f"the SDK failed to handle an event: {error}", "sdk"),
+                        self.session._stream_owners(self))
         except grpc.aio.AioRpcError as error:
             if error.code() != grpc.StatusCode.CANCELLED:
                 self.session._enqueue(t.ErrorEvent(
-                    self.session_id, f"stream failed: {error.details()}", "transport"))
+                    self.session_id, f"stream failed: {error.details()}", "transport"),
+                    self.session._stream_owners(self))
         except asyncio.CancelledError:
             raise
         finally:
@@ -322,7 +334,15 @@ class Session:
         self._held: collections.deque[Any] = collections.deque()  # read before _queue
         self._main = _Stream(self, info.session_id, child=False)
         self._children: dict[str, _Stream] = {}
-        self._attached: set[str] = set()  # owned runs attached (or being attached)
+        # Owned runs attached now (or being attached). A finished one leaves
+        # the set: a continue re-announces the same run, to be followed again.
+        self._attached: set[str] = set()
+        # Every launched run ever bound for SDK tool calls: released on close.
+        self._bound_children: set[str] = set()
+        # Set at the main stream's first server event (or its end): watch()
+        # returns once the server has the observer.
+        self._first_event = asyncio.Event()
+        self._switch_sent: dict[str, float] = {}  # request id -> loop time it was sent
         # Keyed by (session id, request id): the server numbers prompts PER
         # SESSION ("perm-1"), so a parent and its subagent can reuse an id.
         self._pending: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -400,9 +420,11 @@ class Session:
         self._result_waiters[request_id] = waiter
         try:
             await self._write(event)
+            self._switch_sent[request_id] = asyncio.get_running_loop().time()
             result = await waiter
         finally:
             self._result_waiters.pop(request_id, None)
+            self._switch_sent.pop(request_id, None)
         if result.status != "ok":
             raise RpcFailed(result.message or f"{field_name} was refused")
         return result
@@ -475,12 +497,23 @@ class Session:
         as the server names it. include_queued also drops the turns this
         stream queued behind it -- never another client's.
         """
-        sub = next((s for s in self._subs.values() if not s.done), None)
-        if sub is None:
+        live = [s for s in self._subs.values() if not s.done]
+        if not live:
             return
+        sub = live[0]
         sub.cancel_wanted = True
         sub.cancel_include_queued = sub.cancel_include_queued or include_queued
-        await self._send_pending_cancel(sub)
+        if include_queued:
+            # The server's include_queued flush applies only when the named
+            # turn RUNS; a queued one is withdrawn alone. So this client's
+            # own later turns not started yet are withdrawn one by one (each
+            # as soon as the server names it).
+            for later in live[1:]:
+                if later.kind == "turn" and not later.scope.started:
+                    later.cancel_wanted = True
+        for wanted in live:
+            if wanted.cancel_wanted:
+                await self._send_pending_cancel(wanted)
 
     async def _send_pending_cancel(self, sub: Submission) -> None:
         if not sub.cancel_wanted or sub.done:
@@ -676,17 +709,21 @@ class Session:
 
     # --- closing ------------------------------------------------------------
 
-    async def close(self, mode: Literal["terminate", "detach"] = "terminate") -> None:
+    async def close(self, mode: Literal["terminate", "detach"] | None = None) -> None:
         """End this client's streams. "terminate" stops the session; "detach" leaves it
-        running. A watched session always detaches: an observer stops nothing."""
+        running. The default depends on whose session it is: one this client
+        created or resumed terminates, one it joined (attach(), a live
+        resume(), a promoted watch()) detaches -- someone else may be driving
+        it. A watched session always detaches: an observer stops nothing."""
         if self._closed:
             return
         self._closed = True
+        if mode is None:
+            mode = "terminate" if self.role is Role.OWNER else "detach"
         if self._observer:
             mode = "detach"
         self._fail_waiters("the session was closed")
         end_mode = pb.EndSession.TERMINATE if mode == "terminate" else pb.EndSession.DETACH
-        children = list(self._children)
         try:
             # EndSession first: abandoning a pending answer must never be what
             # decides how the stream ends.
@@ -697,18 +734,61 @@ class Session:
             await asyncio.gather(*(c.close(None) for c in list(self._children.values())),
                                  return_exceptions=True)
             self._client._forget(self)
-            await self._client._session_released([self.session_id, *children])
+            # Every launched run ever bound here, finished ones included.
+            await self._client._session_released(
+                [self.session_id, *sorted(self._bound_children)])
 
     async def __aenter__(self) -> Session:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        await self.close("terminate")
+        await self.close()  # terminates a session of ours, detaches a joined one
 
     # --- internals ----------------------------------------------------------
 
     def _enqueue(self, item: Any, owners: frozenset[str] = frozenset()) -> None:
         self._queue.put_nowait(_Entry(item, owners))
+
+    def _stream_owners(self, stream: _Stream) -> frozenset[str]:
+        """Whose responses a stream's own failure belongs in: a launched
+        run's, the submissions that own it (the main stream's end is _END's)."""
+        if not stream.child:
+            return frozenset()
+        return frozenset(rid for rid, sub in self._subs.items()
+                         if sub.owns_run(stream.session_id))
+
+    def _apply_snapshot(self, stream: _Stream, resync: pb.ResyncRequiredEvent) -> None:
+        """What a resync's snapshot says the gap settled, for this stream."""
+        if not resync.HasField("snapshot"):
+            return
+        snapshot = resync.snapshot
+        # A held prompt the snapshot does not list was answered or withdrawn
+        # inside the gap: its callback stops, and no stale answer goes out.
+        open_prompts = set(snapshot.open_prompts)
+        for key in [k for k in self._pending
+                    if k[0] == stream.session_id and k[1] not in open_prompts]:
+            self._pending.pop(key).cancel()
+        if stream.child:
+            return
+        # A switch no longer listed was answered inside the gap: its result
+        # is lost -- unless it is still queued right behind the notice, or
+        # the switch was sent too recently for the server to have listed it.
+        in_flight = set(snapshot.commands_in_flight)
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        for request_id, waiter in self._result_waiters.items():
+            sent = self._switch_sent.get(request_id)
+            if (waiter.done() or request_id in in_flight or sent is None
+                    or now - sent < SWITCH_SENT_GRACE):
+                continue
+            loop.call_later(SWITCH_RESULT_GRACE, self._lose_switch, waiter)
+
+    @staticmethod
+    def _lose_switch(waiter: asyncio.Future[t.CommandResult]) -> None:
+        if not waiter.done():
+            waiter.set_exception(EventsLost(
+                "the switch's result was lost in a gap in the stream; "
+                "get_session() tells whether it applied"))
 
     def _stream_finished(self, stream: _Stream) -> None:
         # Its prompts can no longer be answered: an answer in flight (a
@@ -717,8 +797,13 @@ class Session:
             task = self._pending.pop(key)
             task.cancel()
         if stream.child:
-            self._children.pop(stream.session_id, None)
+            if self._children.get(stream.session_id) is stream:
+                self._children.pop(stream.session_id, None)
+                # Followed to its end: a continue re-announces it (a new
+                # launch of the same session), and is attached afresh.
+                self._attached.discard(stream.session_id)
             return
+        self._first_event.set()  # watch() stops waiting: there will be none
         self._ended = True
         # A switch waiting for its CommandResult gets none now -- clean EOF,
         # transport failure or close, with or without a SessionEnded first.
@@ -741,11 +826,13 @@ class Session:
             await self._handle_child(stream, ev, kind)
             return
 
+        self._first_event.set()
         # Every submission (and the ambient scope) folds every event, in order.
         owners = frozenset(sub.request_id for sub in list(self._subs.values()) if sub.observe(ev))
         ambient = self._ambient.observe(ev)
         if kind == "resync_required":
             self._ambient.repair_ambient(ev.resync_required)
+            self._apply_snapshot(stream, ev.resync_required)
         ours = bool(owners) or ambient
 
         if kind in ("permission_request", "confirmation_request", "plugin_prompt"):
@@ -809,6 +896,8 @@ class Session:
             if task is not None:
                 task.cancel()
             return
+        if kind == "resync_required":
+            self._apply_snapshot(stream, ev.resync_required)
         # A launch inside the unit is announced on the root's stream too,
         # which queues and attaches it once; only one outside any unit is
         # the child's alone.
@@ -862,6 +951,7 @@ class Session:
             return
         try:
             await self._client._session_attached(child_id, parent=self.session_id)
+            self._bound_children.add(child_id)
         except Exception as error:  # noqa: BLE001 -- the child runs; only its SDK tools may not
             log.warning("minimal_sdk: routing launched run %s's tool calls failed: %s",
                         child_id, error)

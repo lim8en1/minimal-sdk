@@ -150,6 +150,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.presence_details = ""
         self.plugin_status: grpc.StatusCode | None = None
         self._next = 0
+        self.observer_notice = True  # an observer's stream opens with late_attach
         # Exceptions raised inside scripts; the `fake` fixture fails the test on them.
         self.script_errors: list[BaseException] = []
 
@@ -182,6 +183,12 @@ class FakeService(pb_grpc.SessionServiceServicer):
         self.client_events.append(first)
         stream = FakeStream(self, context, first)
         self.streams.append(stream)
+        if first.attach.mode == pb.Attach.OBSERVER and self.observer_notice:
+            # As the server: an observer's stream opens with a late_attach
+            # notice (nothing earlier is replayed to it).
+            await context.write(pb.ServerEvent(
+                session_id=first.session_id,
+                resync_required=pb.ResyncRequiredEvent(reason="late_attach")))
         script = self.scripts.get(first.session_id, self.default_script)
         try:
             await script(stream)

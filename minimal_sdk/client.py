@@ -770,12 +770,24 @@ class MinimalClient:
         resume elsewhere and follows the session across one (a ResyncRequired
         with reason "resumed", not an end). Writes raise ReadOnly until
         `await session.promote()`. Closing it always detaches.
+
+        Returns once the server has the observer (its first event, the
+        late_attach notice, has arrived -- at most WATCH_SYNC_TIMEOUT): the
+        server replays nothing to an observer, so a turn that ran before then
+        would otherwise be missed.
         """
+        from .session import WATCH_SYNC_TIMEOUT
+
         opts = self._merged(options, {})
         summary = await self._unary("GetSession", pb.GetSessionRequest(session_id=session_id))
         session = Session(self, SessionInfo.from_proto(summary), opts, Role.GUEST, observer=True)
         await session._start()
         self._sessions.append(session)
+        try:
+            await asyncio.wait_for(session._first_event.wait(), WATCH_SYNC_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("minimal_sdk: watching %s: the server did not confirm the observer "
+                        "within %.0fs", session_id, WATCH_SYNC_TIMEOUT)
         return session
 
     async def watch_status(self, *, root_session_id: str | None = None,

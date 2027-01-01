@@ -1,7 +1,8 @@
 """Which of a SHARED session's events belong to one submission of this client.
 
-A port of minimal v1.2.0's ``OwnTurnScope`` (src/client/own_turn_scope.{hpp,cpp}),
-kept close to the original so the two can be compared line for line.
+A port of minimal's ``OwnTurnScope`` (src/client/own_turn_scope.{hpp,cpp}: v1.2.0,
+plus main's later fix to ``Repair``), kept close to the original so the two
+can be compared line for line.
 
 Several clients may drive one session, and a stream carries everything the
 session does: other clients' turns, prompts and errors included. A scope picks
@@ -255,7 +256,10 @@ class OwnTurnScope:
         return self._ambient()
 
     def _repair(self, resync: pb.ResyncRequiredEvent) -> None:
-        if not self._submitted:
+        # Nothing of the run's is out yet -- or its end is already known
+        # (refused, withdrawn, the session over): a later gap loses none of
+        # it, and must not turn that end into a lost one.
+        if not self._submitted or self.refused or self.withdrawn or self.session_ended:
             return
         self._unclaimed_starts.clear()
         if not self.own_done:
@@ -360,5 +364,7 @@ class Submission:
         return own
 
     def owns_run(self, session_id: str) -> bool:
-        return session_id in self.scope.own_runs
+        """A run this submission launched and OWNS (an unowned launch it saw
+        is its to report, not to follow: only an owned run's end wakes it)."""
+        return bool(self.scope.own_runs.get(session_id, False))
 
