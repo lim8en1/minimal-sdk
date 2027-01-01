@@ -22,12 +22,11 @@ def test_query_sync(fake, options):
 
 
 def test_sync_client_session(fake, options):
-    with SyncClient(options) as client:
-        with client.create_session() as session:
-            texts = [i.text for i in session.run("one") if isinstance(i, AssistantMessage)]
-            assert texts == ["echo: one"]
-            texts = [i.text for i in session.run("two") if isinstance(i, AssistantMessage)]
-            assert texts == ["echo: two"]
+    with SyncClient(options) as client, client.create_session() as session:
+        texts = [i.text for i in session.run("one") if isinstance(i, AssistantMessage)]
+        assert texts == ["echo: one"]
+        texts = [i.text for i in session.run("two") if isinstance(i, AssistantMessage)]
+        assert texts == ["echo: two"]
     assert fake.service.ends("s1") == [pb.EndSession.TERMINATE]
 
 
@@ -70,7 +69,7 @@ def test_overlong_socket_path_is_refused():
         _paths.resolve_target("/tmp/" + "x" * 120 + ".sock")
 
 
-@pytest.mark.parametrize("given, expected", [
+@pytest.mark.parametrize(("given", "expected"), [
     ("localhost:5000", "localhost:5000"),
     ("dns:///host:1", "dns:///host:1"),
     ("/var/empty/x.sock", f"unix://{Path('/var/empty/x.sock').resolve()}"),
@@ -85,7 +84,7 @@ def test_resolve_target_relative_and_default(monkeypatch, fake):
     assert _paths.resolve_target("./a.sock") == f"unix://{Path.cwd() / 'a.sock'}"
     monkeypatch.setenv("MINIMAL_DATA_DIR", str(tmp_path / "d"))
     assert _paths.resolve_target(None) == f"unix://{tmp_path / 'd' / 'server.sock'}"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="neither a socket path"):
         _paths.resolve_target("bareword")
 
 

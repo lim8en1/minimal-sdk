@@ -86,7 +86,7 @@ async def main() -> None:
                 if not args.keep:
                     try:
                         await client.groups.delete(group.group_id)
-                    except Exception as error:  # never hide what failed above
+                    except Exception as error:  # noqa: BLE001 -- never hide what failed above
                         print(f"warning: group {group.group_id} not deleted: {error}",
                               file=sys.stderr)
         expect(all(r is not None and r.stop_reason == "end_turn" for r in results),

@@ -324,7 +324,7 @@ async def test_the_client_holds_presence_while_connected(fake, options):
 
 async def test_a_server_without_presence_is_too_old(fake, options):
     fake.service.presence_status = grpc.StatusCode.UNIMPLEMENTED
-    with pytest.raises(VersionMismatch, match="1.2"):
+    with pytest.raises(VersionMismatch, match=r"1\.2"):
         async with MinimalClient(options):
             pass
 

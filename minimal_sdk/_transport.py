@@ -193,7 +193,7 @@ def _open_log(log: Path) -> int:
         return os.open(os.devnull, os.O_WRONLY)
 
 
-def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen, int]:
+def _spawn(binary: Path, socket: Path, log: Path) -> tuple[subprocess.Popen[bytes], int]:
     read_end, write_end = os.pipe()  # pass_fds makes the write end the child's alone
     try:
         with open(os.devnull, "rb") as devnull:
@@ -424,7 +424,9 @@ async def check_server(stub: pb_grpc.SessionServiceStub) -> pb.ServerInfo | None
     UNIMPLEMENTED is accepted, and an unreachable answer is only a warning.
     """
     try:
-        return await stub.GetServerInfo(pb.GetServerInfoRequest(), timeout=PROBE_TIMEOUT)
+        info: pb.ServerInfo = await stub.GetServerInfo(pb.GetServerInfoRequest(),
+                                                       timeout=PROBE_TIMEOUT)
+        return info
     except grpc.aio.AioRpcError as error:
         if error.code() == grpc.StatusCode.UNIMPLEMENTED:
             raise VersionMismatch(

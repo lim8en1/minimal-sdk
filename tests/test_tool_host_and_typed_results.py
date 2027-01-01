@@ -94,7 +94,7 @@ def positional_dict(args, /, call: ToolCall) -> str:
     return f"{call.call_id}:{sorted(args)}"
 
 
-@pytest.mark.parametrize("sdk_tool, expected", [
+@pytest.mark.parametrize(("sdk_tool", "expected"), [
     (context_first, "c1:7"),
     (positional_dict, "c1:['x']"),
 ])
@@ -118,7 +118,7 @@ def test_a_null_sdk_tools_slice_is_no_rules():
     AgentDefinition(prompt="p", plugins=[{"sdk-tools": None}]).render("n")
 
 
-@pytest.mark.parametrize("slice_, ok", [
+@pytest.mark.parametrize(("slice_", "ok"), [
     ({"toolsets": {"calc": "allow"}, "tools": {"sdk__calc__add": "deny"}}, True),
     ({"toolsets": {"calc": "maybe"}}, False),
     ({"tools": {"sdk__calc__add": "Allow"}}, False),
@@ -227,10 +227,13 @@ async def test_a_cleanup_failure_never_hides_the_callers_error(fake, options, mo
         await stream.drain()
 
     fake.service.scripts["s1"] = script
-    with pytest.raises(ValueError, match="mine"):
+    async def consume() -> None:
         async with contextlib.aclosing(query("x", options)) as stream:
             async for _ in stream:
                 raise ValueError("mine")
+
+    with pytest.raises(ValueError, match="mine"):
+        await consume()
 
 
 async def test_a_cleanup_failure_is_raised_when_nothing_else_is(fake, options, monkeypatch):

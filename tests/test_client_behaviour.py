@@ -70,7 +70,7 @@ def test_a_failed_flock_closes_its_fd(tmp_path, monkeypatch):
     monkeypatch.setattr(fcntl, "flock", broken)
     lock = _transport._SpawnLock(tmp_path / "x.sock")
     before = _open_fds()
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="No locks available"):
         lock.try_acquire()
     assert _open_fds() == before
 

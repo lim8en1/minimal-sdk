@@ -280,7 +280,7 @@ class _Stream:
                     await self.session._handle(self, event)
                 except asyncio.CancelledError:
                     raise
-                except Exception as error:  # noqa: BLE001
+                except Exception as error:
                     # One event the SDK could not handle (an enum value newer
                     # than its protos, a broken callback) must not end the stream.
                     log.exception("minimal_sdk: handling an event for %s failed",
@@ -1052,7 +1052,7 @@ class Session:
                 pass
             except SessionEnded:
                 pass  # the stream went away; the request dies with it
-            except Exception:  # noqa: BLE001 -- a bug here must be visible
+            except Exception:  # a bug here must be visible
                 log.exception("minimal_sdk: answering request %s failed", request.request_id)
             finally:
                 if self._pending.get(key) is task:
@@ -1071,7 +1071,7 @@ class Session:
                 result = await _invoke(callback, request)
             except asyncio.CancelledError:
                 raise
-            except Exception as error:  # noqa: BLE001 -- the callback is user code
+            except Exception as error:  # the callback is user code
                 log.exception("minimal_sdk: can_use_tool raised")
                 result = t.PermissionDeny(message=f"permission callback failed: {error}")
             try:
@@ -1084,7 +1084,7 @@ class Session:
                 elif isinstance(result, t.PermissionDeny):
                     response.deny_message = str(result.message or "")
                     response.stop_turn = bool(result.stop_turn)
-            except Exception:  # noqa: BLE001 -- a malformed result denies
+            except Exception:  # a malformed result denies
                 log.exception("minimal_sdk: can_use_tool returned an unusable result")
                 response = pb.PermissionResponse(request_id=request.request_id,
                                                  decision=pb.PERMISSION_DECISION_DENY)
@@ -1100,7 +1100,7 @@ class Session:
                 answer = await _invoke(self.options.on_confirmation, request)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("minimal_sdk: on_confirmation raised")
                 answer = None
             if isinstance(answer, str) and answer in request.options:
@@ -1117,7 +1117,7 @@ class Session:
                 answer = await _invoke(self.options.on_prompt, request)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("minimal_sdk: on_prompt raised")
                 answer = None
             if isinstance(answer, t.PromptAnswer):

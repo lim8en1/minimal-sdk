@@ -32,7 +32,6 @@ def test_sync_context_exits_do_not_mask_the_callers_error(fake, options, monkeyp
         raise RuntimeError("cleanup failed")
 
     monkeypatch.setattr(Session, "close", broken_close)
-    with pytest.raises(ValueError, match="mine"):
-        with SyncClient(options) as client:
-            with client.create_session():
-                raise ValueError("mine")
+    with pytest.raises(ValueError, match="mine"), SyncClient(options) as client:
+        with client.create_session():
+            raise ValueError("mine")

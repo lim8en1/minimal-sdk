@@ -96,7 +96,7 @@ class OwnTurnScope:
 
     # -- the event fold ---------------------------------------------------------------
 
-    def observe(self, ev: pb.ServerEvent) -> bool:  # noqa: C901 -- mirrors the C++ switch
+    def observe(self, ev: pb.ServerEvent) -> bool:
         """Whether `ev` is this submission's. Updates the state either way."""
         kind = ev.WhichOneof("payload")
 

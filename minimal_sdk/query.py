@@ -92,7 +92,7 @@ async def _end(session: Any, finished: bool, *, quiet: bool) -> None:
                 await session.interrupt(include_queued=True)
             finally:
                 await session.close("terminate")
-    except Exception as error:  # noqa: BLE001 -- only when something else propagates
+    except Exception as error:  # only when something else propagates
         if not quiet:
             raise
         log.warning("minimal_sdk: cleaning up after query() failed: %s", error)

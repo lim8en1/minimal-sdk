@@ -555,7 +555,7 @@ class ToolHost:
                 # other, or the turn would wait out the call timeout.
                 log.warning("minimal_sdk: tool %s raised CancelledError", sdk_tool.name)
                 result = ToolResult("the tool was cancelled", is_error=True)
-            except Exception as error:  # noqa: BLE001 -- user code
+            except Exception as error:  # user code
                 log.exception("minimal_sdk: tool %s raised", sdk_tool.name)
                 result = ToolResult(f"{type(error).__name__}: {error}", is_error=True)
         answer = _answer(token, call_id, result)

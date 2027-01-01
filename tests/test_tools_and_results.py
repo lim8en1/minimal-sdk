@@ -100,8 +100,9 @@ def test_build_output_refuses_what_does_not_fit():
 
 
 def test_output_type_must_be_a_bare_dataclass_or_typeddict():
-    # These schema-build fine but would come back as raw dicts.
-    for wrapped in (Optional[Order], Annotated[Order, "an order"], Order | None):  # noqa: UP045 -- typing.Optional on purpose
+    # These schema-build fine but would come back as raw dicts. typing.Optional
+    # on purpose: it is a different object from `Order | None`.
+    for wrapped in (Optional[Order], Annotated[Order, "an order"], Order | None):  # noqa: UP045
         with pytest.raises(TypeError, match="dataclass or TypedDict"):
             output_schema_for(wrapped)
     assert output_schema_for(Order)["required"] == ["id", "parts"]
@@ -284,7 +285,7 @@ def test_the_sync_loop_closes_a_coroutine_it_refuses():
 # --- presets -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("slice_, match", [
+@pytest.mark.parametrize(("slice_", "match"), [
     ({"toolsets": "calc"}, "map"),
     ({"tools": ["sdk__calc__add"]}, "map"),
     ({"tools": {"sdk__" + "t" * 30 + "__" + "x" * 30: "allow"}}, "64"),
@@ -308,7 +309,7 @@ def _example(name: str):
         sys.path.remove(str(EXAMPLES))
 
 
-@pytest.mark.parametrize("command, complete, allowed", [
+@pytest.mark.parametrize(("command", "complete", "allowed"), [
     ("ls", True, True),
     ("ls -la", True, True),
     ("grep -r TODO .", True, True),

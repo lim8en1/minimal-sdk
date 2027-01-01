@@ -251,7 +251,9 @@ class Trust:
 
     async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         answer = await self._client.plugin_call("trust", method, payload)
-        if isinstance(answer, dict) and "error" in answer:
+        if not isinstance(answer, dict):
+            raise MinimalError(f"trust {method}: expected an object, got {answer!r}")
+        if "error" in answer:
             raise MinimalError(f"trust {method}: {answer['error']}")
         return answer
 
@@ -263,7 +265,7 @@ class Trust:
     async def decide(self, cwd: str | os.PathLike[str] | None, trust: bool) -> str:
         """Record the user's answer for the directory; returns the decision."""
         a = await self._call("decide", {"project_root": _project_root(cwd), "trust": trust})
-        return a.get("decision", "")
+        return str(a.get("decision", ""))
 
 
 def _enum_value(enum: Any, prefix: str, name: str) -> Any:
@@ -798,7 +800,7 @@ class MinimalClient:
         member waiting on a prompt, attach() to it and the prompt is replayed.
         """
         if (root_session_id is None) == (group is None):
-            raise ValueError("watch_status takes root_session_id or group, not both")
+            raise ValueError("watch_status takes exactly one of root_session_id or group")
         if self._channel is None:
             await self.connect()
         # A oneof: set only the scope given (an empty group_id would select it).

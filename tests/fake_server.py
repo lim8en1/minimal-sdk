@@ -195,7 +195,7 @@ class FakeService(pb_grpc.SessionServiceServicer):
             await script(stream)
         except grpc.aio.AbortError:
             raise  # a scripted abort is the script's answer, not a failure
-        except Exception as error:  # noqa: BLE001 -- recorded; the fixture re-raises it
+        except Exception as error:  # recorded; the fixture re-raises it
             # Without this a failing assert in a script only ended the RPC with
             # UNKNOWN (an SDK ErrorEvent), and a test that did not read to the
             # end passed with its traceback lost.

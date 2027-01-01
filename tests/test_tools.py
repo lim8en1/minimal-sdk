@@ -88,7 +88,7 @@ def test_toolset_rejects_duplicates():
     def a() -> str:
         return ""
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="duplicate tool names"):
         Toolset("t", [tool(a), tool(a)])
 
 

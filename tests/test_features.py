@@ -139,7 +139,7 @@ async def test_watch_status_applies_snapshots_deltas_and_resyncs(fake, options):
     ]
     async with MinimalClient(options) as client:
         seen = await collect(client.watch_status(root_session_id="root"))
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="exactly one"):
             await collect(client.watch_status())
     assert [sorted(m.session_id for m in s.members) for s in seen] == [
         ["kid", "root"], ["kid", "root"], ["kid", "root"], ["root"]]  # no yield on the resync

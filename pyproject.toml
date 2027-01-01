@@ -69,9 +69,14 @@ target-version = "py310"
 extend-exclude = ["minimal_sdk/_proto"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = ["E", "F", "W", "I", "B", "BLE", "UP", "ASYNC", "RUF", "SIM", "PT"]
 ignore = [
-    "B008",  # dataclass field defaults built by calls are deliberate
+    "B008",    # dataclass field defaults built by calls are deliberate
+    "RUF022",  # __all__ is grouped by topic, not sorted
+    "PT018",   # `assert a and b` reads as one claim; pytest shows both sides
+    "SIM105",  # try/except/pass keeps the reason beside the except
+    "SIM114",  # separate branches name separate reasons
+    "SIM117",  # nested `async with` reads as the lifetimes it is
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -81,8 +86,7 @@ ignore = [
 python_version = "3.10"
 files = ["minimal_sdk"]
 exclude = ["minimal_sdk/_proto/"]
-check_untyped_defs = true
-warn_unused_ignores = true
+strict = true
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -349,14 +349,13 @@ async def test_session_ended_stops_everything(fake, options):
 
 
 async def test_context_manager_terminates(fake, options):
-    async with MinimalClient(options) as client:
-        async with await client.create_session() as session:
-            await session.query("a")
-            await collect(session.receive_response())
-            await session.query("b")
-            texts = [i.text async for i in session.receive_response()
-                     if isinstance(i, AssistantMessage)]
-            assert texts == ["echo: b"]
+    async with MinimalClient(options) as client, await client.create_session() as session:
+        await session.query("a")
+        await collect(session.receive_response())
+        await session.query("b")
+        texts = [i.text async for i in session.receive_response()
+                 if isinstance(i, AssistantMessage)]
+        assert texts == ["echo: b"]
     assert fake.service.ends("s1") == [pb.EndSession.TERMINATE]
 
 
@@ -399,7 +398,7 @@ async def test_get_messages_converts(fake, options):
     ]
     async with MinimalClient(options) as client:
         page = await client.get_messages("s9")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="mutually exclusive"):
             await client.get_messages("s9", before_seq=1, after_seq=0)
     rows = page.messages
     assert [r.seq for r in rows] == [1, 0]
@@ -660,7 +659,7 @@ async def test_unusable_callback_results_still_answer_the_server(fake, options):
     assert list(answers[1].granted_keys) == []
 
 
-@pytest.mark.parametrize("answer, expected", [
+@pytest.mark.parametrize(("answer", "expected"), [
     (lambda request: "yes", "yes"),          # a listed option
     (lambda request: "maybe", ""),           # not an option: declined
     (None, ""),                              # no callback: declined

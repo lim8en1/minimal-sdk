@@ -26,8 +26,8 @@ def test_presets_are_utf8_escaped_and_guarded(tmp_path):
     # The command itself stays ASCII (\u escapes): under the C locale Linux
     # decodes argv as ASCII, so a non-ASCII -c argument never reaches Python.
     code = ("import sys; from minimal_sdk import AgentDefinition as A; "
-            f"print(A(prompt={ascii(agent.prompt)}, "
-            f"extra={ascii(agent.extra)}).install(sys.argv[1]))")
+            f"print(A(prompt={agent.prompt!a}, "
+            f"extra={agent.extra!a}).install(sys.argv[1]))")
     assert code.isascii()
     run = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env,
                          capture_output=True, text=True, encoding="utf-8")

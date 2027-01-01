@@ -14,7 +14,7 @@ from ._proto.minimal.v1 import session_service_pb2 as pb
 
 def enum_name(enum_type: Any, value: int, prefix: str) -> str:
     try:
-        name = enum_type.Name(value)
+        name: str = enum_type.Name(value)
     except ValueError:
         return "unspecified"
     if name.startswith(prefix):
@@ -28,7 +28,8 @@ def stop_reason(value: int) -> str:
 
 def struct_to_dict(struct: Any) -> dict[str, Any]:
     # google.protobuf.Struct carries every number as a double.
-    return json_format.MessageToDict(struct)
+    result: dict[str, Any] = json_format.MessageToDict(struct)
+    return result
 
 
 def usage(u: cpb.Usage) -> t.Usage:
