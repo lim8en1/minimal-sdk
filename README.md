@@ -35,18 +35,18 @@ Python 3.10 or newer, on Linux or macOS. The SDK is not on PyPI yet; install
 it from git with uv, at the release that matches your minimal:
 
 ```sh
-uv add git+https://github.com/lim8en1/minimal-sdk --tag v1.2.0
+uv add git+https://github.com/lim8en1/minimal-sdk --tag v1.3.0
 ```
 
-For a minimal built from `main`, use the SDK's `main` instead
-(`--branch main`).
+For minimal 1.2, use `--tag v1.2.0`; for a minimal built from `main`, the
+SDK's `main` (`--branch main`).
 
 ## Versioning
 
-The SDK's version follows minimal's. A release (`1.2.0`, later `1.3.0`, ...)
+The SDK's version follows minimal's. A release (`1.2.0`, `1.3.0`, ...)
 speaks exactly that minimal release's protocol and preset format, and is
 tagged when minimal tags the release. Between releases the SDK's `main`
-tracks minimal's `main` (a `.dev` version, e.g. `1.3.0.dev0`) and may need a
+tracks minimal's `main` (a `.dev` version, e.g. `1.4.0.dev0`) and may need a
 minimal built from `main`. `minimal_sdk/_proto/SOURCE` and `MINIMAL_VERSION`
 record the minimal revision and version the protocol was taken from.
 
